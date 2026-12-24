@@ -11,10 +11,10 @@ li::before{content:"";width:8px;height:8px;border-radius:50%;border:1px solid va
 .bar{height:10px;border-radius:5px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%;background:var(--acc);animation:grow .9s cubic-bezier(.2,.8,.2,1)}
 #log{max-height:260px;overflow-y:auto}#say{display:flex;gap:6px}#say button{width:auto}#msg,.banner{color:var(--acc)}[hidden]{display:none}
 .enter>*{animation:rise .4s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(min(var(--i),10)*55ms)}
-@keyframes rise{from{opacity:0;transform:translateY(12px)}}@keyframes grow{from{width:0}}@keyframes pulse{50%{opacity:.4}}
-@media(min-width:820px){body{max-width:920px}.wrap{display:grid;grid-template-columns:1fr 300px;gap:24px;align-items:start}#chat{position:sticky;top:16px}}
+.tag{display:inline-block;margin-left:8px;padding:0 8px;border:1px solid var(--acc);border-radius:99px;color:var(--acc);font-size:.85em;animation:rise .4s both}@keyframes rise{from{opacity:0;transform:translateY(12px)}}@keyframes grow{from{width:0}}@keyframes pulse{50%{opacity:.4}}
+@media(min-width:820px){body{max-width:920px}.wrap:has(#chat:not([hidden])){display:grid;grid-template-columns:1fr 300px;gap:24px;align-items:start}#chat{position:sticky;top:16px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
-</style></head><body><h1>Party Room</h1><p id="msg" role="status"></p><div class="wrap"><main id="app"></main>
+</style></head><body><h1>Party Room</h1><p id="msg" role="status"></p><p id="timer"></p><div class="wrap"><main id="app"></main>
 <section id="chat" hidden aria-label="Room chat"><h3>Chat</h3><div id="log" aria-live="polite"></div><form id="say"><input id="line" maxlength="200" placeholder="Message" aria-label="Message" autocomplete="off"><button>Send</button></form></section></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="config.js"></script><script src="app.js"></script></body></html>
