@@ -1,8 +1,27 @@
-const pad = document.getElementById('pad'), tools = document.getElementById('tools'), ctx = pad.getContext('2d');
+const pad = document.getElementById('pad'), tools = document.getElementById('tools'), ctx = pad.getContext('2d', { willReadFrequently: true });
+let color = '#111111', filling = false, redo = [];
 let strokes = [], turn = 0, stroke = null, sent = 0, canDraw = false, erasing = false;
 const sendDraw = (event, payload) => channel?.send({ type: 'broadcast', event, payload });
 const sendAll = () => sendDraw('all', { t: turn, strokes });
+function flood(nx, ny, hex) {
+  const w = 800, h = 600, x = Math.min(w - 1, Math.max(0, Math.round(nx * .8))), y = Math.min(h - 1, Math.max(0, Math.round(ny * .6)));
+  const img = ctx.getImageData(0, 0, w, h), d = new Uint32Array(img.data.buffer), t = d[y * w + x], n = parseInt(hex.slice(1), 16);
+  const fill = (0xff000000 | (n & 255) << 16 | (n & 0xff00) | n >> 16) >>> 0;
+  const near = v => [0, 8, 16].reduce((sum, b) => sum + Math.abs((v >>> b & 255) - (t >>> b & 255)), 0) < 96;
+  const stack = [y * w + x];
+  while (stack.length) {
+    const i = stack.pop();
+    if (d[i] === fill || !near(d[i])) continue;
+    d[i] = fill;
+    if (i % w) stack.push(i - 1);
+    if (i % w < w - 1) stack.push(i + 1);
+    if (i >= w) stack.push(i - w);
+    if (i < w * (h - 1)) stack.push(i + w);
+  }
+  ctx.putImageData(img, 0, 0);
+}
 function line(st, from = 0) {
+  if (st.k === 'fill') return flood(st.p[0], st.p[1], st.c);
   const p = st.p;
   ctx.strokeStyle = st.c; ctx.lineWidth = st.s; ctx.lineCap = ctx.lineJoin = 'round';
   ctx.beginPath(); ctx.moveTo(p[from] * .8, p[from + 1] * .6);
@@ -30,15 +49,17 @@ pad.onpointerdown = e => {
   if (!canDraw) return;
   pad.setPointerCapture(e.pointerId);
   if (!strokes.length) sendAll();
-  stroke = { c: erasing ? '#ffffff' : document.getElementById('pen').value, s: Number(document.getElementById('size').value), p: point(e) };
+  redo = [];
+  if (filling) { strokes.push({ k: 'fill', c: color, p: point(e) }); paint(); return sendAll(); }
+  stroke = { c: erasing ? '#ffffff' : color, s: Number(document.getElementById('size').value), p: point(e) };
   strokes.push(stroke); sent = 0; line(stroke);
 };
 pad.onpointermove = e => { if (!stroke) return; const from = stroke.p.length - 2; stroke.p.push(...point(e)); line(stroke, from); };
 pad.onpointerup = pad.onpointercancel = () => { flush(); stroke = null; };
 document.getElementById('erase').onclick = e => { erasing = !erasing; e.target.className = erasing ? 'primary' : ''; };
-document.getElementById('undo').onclick = () => { strokes.pop(); paint(); sendAll(); };
+document.getElementById('undo').onclick = () => { if (strokes.length) redo.push(strokes.pop()); paint(); sendAll(); };
 document.getElementById('clear').onclick = () => { strokes = []; paint(); sendAll(); };
-function hidePad() { pad.hidden = tools.hidden = true; canDraw = false; stroke = null; }
+function hidePad() { pad.hidden = tools.hidden = true; document.getElementById('picker').hidden = true; canDraw = false; stroke = null; }
 
 function wordView(s) {
   const g = s.game, draw = s.mode === 'draw', roster = s.roster ?? [], out = [];
@@ -46,9 +67,15 @@ function wordView(s) {
   if (inGame && g.turn !== turn) { turn = g.turn; strokes = []; stroke = null; paint(); }
   canDraw = draw && s.phase === 'answer' && !!g?.mine;
   if (!canDraw) stroke = null;
-  pad.hidden = !draw || !inGame; tools.hidden = !canDraw;
+  pad.hidden = !draw || !inGame; tools.hidden = !canDraw; if (!canDraw) document.getElementById('picker').hidden = true;
   const teams = () => [0, 1].map(n => el('p', { textContent: `Team ${'AB'[n]}: ${roster.filter(r => r[1] === n).map(r => r[0]).join(', ') || 'nobody yet'}` }));
   if (s.phase === 'lobby') {
+    if (s.host) {
+      const words = field('words', 'Your words, separated by commas: Cat, New York, Eiffel Tower', 20000, 'textarea');
+      out.push(box(`Custom word pack (${s.pool})`, words,
+        btn('Add words', async () => { const n = await rpc('add_words', { p_code: code, p_list: words.value }); delete drafts.words; poke(); await refresh(true); note(`${n} words added`); }),
+        s.pool > 0 && btn('Clear word pack', () => confirm('Remove all custom words?') && act('add_words', { p_list: '' }))));
+    }
     if (!draw) out.push(el('p', { textContent: 'Pick a team (at least 2 in each). Anyone who doesn’t pick is placed automatically.' }), ...teams(),
       el('div', { className: 'row' }, ...[0, 1].map(n => btn('Join Team ' + 'AB'[n], () => act('set_team', { p_team: n }), s.myTeam === n))));
     return out;
@@ -79,3 +106,32 @@ function wordView(s) {
   out.push(el('div', { className: 'card' }, ...g.log.slice(-8).map(x => el('p', { textContent: `${x.n}: ${x.t}` }))));
   return out;
 }
+
+const byId = id => document.getElementById(id);
+const toHex = (h, s, v) => '#' + [5, 3, 1].map(n => { const k = (n + h / 60) % 6; return Math.round(255 * (v - v * s * Math.max(0, Math.min(k, 4 - k, 1)))).toString(16).padStart(2, '0'); }).join('');
+let sat = 1, val = 1, draft = '#ff0000';
+function setColor(c) { color = c; erasing = false; byId('erase').className = ''; byId('palette').style.borderColor = c; }
+for (const c of ['#111111', '#ffffff', '#808080', '#e03131', '#f76707', '#ffd43b', '#2f9e44', '#12b886', '#1c7ed6', '#4c3bcf', '#ae3ec9', '#f783ac', '#8b5a2b', '#ffcc99']) {
+  const b = Object.assign(document.createElement('button'), { type: 'button', className: 'swatch', ariaLabel: 'Colour ' + c, onclick: () => setColor(c) });
+  b.style.background = c; byId('colours').append(b);
+}
+function showDraft(c) { draft = c; byId('hex').value = c; byId('preview').style.background = c; }
+function square() {
+  const g = byId('sv').getContext('2d');
+  for (const [x1, y1, a, b] of [[200, 0, '#fff', toHex(Number(byId('hue').value), 1, 1)], [0, 140, '#0000', '#000']]) {
+    const grad = g.createLinearGradient(0, 0, x1, y1); grad.addColorStop(0, a); grad.addColorStop(1, b); g.fillStyle = grad; g.fillRect(0, 0, 200, 140);
+  }
+}
+byId('hue').oninput = () => { square(); showDraft(toHex(Number(byId('hue').value), sat, val)); };
+byId('sv').onpointerdown = byId('sv').onpointermove = e => {
+  if (!e.buttons) return;
+  const b = byId('sv').getBoundingClientRect(), clamp = n => Math.min(1, Math.max(0, n));
+  sat = clamp((e.clientX - b.left) / b.width); val = 1 - clamp((e.clientY - b.top) / b.height);
+  showDraft(toHex(Number(byId('hue').value), sat, val));
+};
+byId('hex').onchange = () => /^#[0-9a-f]{6}$/i.test(byId('hex').value) ? showDraft(byId('hex').value.toLowerCase()) : showDraft(draft);
+byId('palette').onclick = () => { byId('picker').hidden = !byId('picker').hidden; square(); showDraft(draft); };
+byId('pick').onclick = () => { setColor(draft); byId('picker').hidden = true; };
+byId('shut').onclick = () => byId('picker').hidden = true;
+byId('bucket').onclick = e => { filling = !filling; e.target.className = filling ? 'primary' : ''; };
+byId('redo').onclick = () => { if (redo.length) { strokes.push(redo.pop()); paint(); sendAll(); } };
