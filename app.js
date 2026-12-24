@@ -43,22 +43,23 @@ function preferences() {
 }
 
 async function home(prefill = '') {
-  unlisten(); code = phase = last = lastChat = ''; drafts = {}; ends = 0; chat.hidden = true; log.replaceChildren(); hidePad(); $('idle').hidden = true;
+  delete document.body.dataset.game; unlisten(); code = phase = last = lastChat = ''; drafts = {}; ends = 0; chat.hidden = true; log.replaceChildren(); hidePad(); $('idle').hidden = true;
   query = prefill ? '?room=' + prefill + (invitePass ? '&password=' + encodeURIComponent(invitePass) : '') : '';
   history.replaceState(null, '', query || location.pathname);
   const name = el('input', { placeholder: 'Your display name', maxLength: 24, ariaLabel: 'Your display name', value: store.get('name', '') });
   const join = el('input', { placeholder: 'Room code', maxLength: 6, ariaLabel: 'Room code', value: prefill });
   const pass = el('input', { type: 'password', placeholder: 'Password (only if the room has one)', ariaLabel: 'Room password', value: prefill ? invitePass : '' });
-  const need = () => { const n = name.value.trim() || 'Player' + Math.floor(100 + Math.random() * 900); store.set('name', n); return n; };
+  const avatar = el('select', { ariaLabel: 'Avatar', onchange: () => store.set('avatar', avatar.value) }, ...opts(AVATARS.map(a => [a, a]))); avatar.value = store.get('avatar', AVATARS[0]);
+  const need = () => { const n = name.value.trim() || 'Player' + Math.floor(100 + Math.random() * 900); store.set('name', n); return Array.from(`${avatar.value} ${n}`).slice(0, 24).join(''); };
   const create = mode => async () => enter(await rpc('create_room', { p_name: need(), p_mode: mode }));
   const recent = el('div');
-  show([box('Your name', name),
-    box('Start a room', btn('Create Truth Room', create('truth')), btn('Create Would You Rather', create('wyr')), btn('Create Chess', create('chess')), btn('Create Draw & Guess', create('draw')), btn('Create Taboo', create('taboo'))),
+  show([box('Your profile', avatar, name),
+    box('Start a room', btn('🤫 Create Truth Room', create('truth')), btn('⚖️ Create Would You Rather', create('wyr')), btn('♟️ Create Chess', create('chess')), btn('🎨 Create Draw & Guess', create('draw')), btn('🚫 Create Taboo', create('taboo'))),
     box('Join a room', join, pass, btn('Join', async () => {
       const c = await rpc('join_room', { p_code: join.value, p_name: need(), p_password: pass.value });
       if (!c) throw new Error('Room not available or wrong password');
       await enter(c);
-    }, false, 'primary')), recent, preferences()], true);
+    }, false, 'primary')), recent, statsBox(), preferences()], true);
   const rooms = await rpc('my_rooms').catch(() => []);
   if (rooms.length) recent.replaceChildren(box('Your rooms', ...rooms.map(r => btn(`${r.code} · ${({ truth: 'Truth Room', wyr: 'Would You Rather', chess: 'Chess', draw: 'Draw & Guess', taboo: 'Taboo' })[r.mode]} · ${r.phase}`, () => enter(r.code)))));
 }
@@ -158,10 +159,11 @@ function settings(s) {
 
 function render(s) {
   const fresh = s.phase !== phase;
+  document.body.dataset.game = s.mode;
   if (fresh) { phase = s.phase; drafts = {}; named = false; editing = null; }
   const active = document.activeElement, id = active?.id, caret = active?.selectionStart;
   const answers = s.answers ?? [], wyr = s.mode === 'wyr', set = s.settings, myq = s.myq ?? [], chessMode = s.mode === 'chess', wordMode = s.mode === 'draw' || s.mode === 'taboo';
-  const out = [el('h2', { textContent: `${GAMES[s.mode]} · ${s.code}` }), btn('Copy invite link', copy)];
+  const out = [el('h2', { textContent: `${ICONS[s.mode]} ${GAMES[s.mode]} · ${s.code}` }), btn('Copy invite link', copy)];
   if (s.locked) out.splice(1, 0, el('p', { textContent: 'Password: ' + (s.password ?? 'hidden') }));
   if (s.paused && !s.host && !chessMode) out.push(el('p', { className: 'banner', textContent: 'Paused: waiting for the host to reconnect.' }));
   if (s.poll) out.push(box(`${s.poll.starter} started a vote for ${s.poll.name} to become host`, el('p', { textContent: `Approve ${s.poll.yes} · Reject ${s.poll.no}${s.poll.voted ? ' · you voted' : ''}` }),
@@ -233,6 +235,7 @@ function render(s) {
   }));
   show(out, fresh);
   if (id) { const f = $(id); f?.focus(); if (caret != null) try { f.setSelectionRange(caret, caret); } catch {} }
+  if (fresh && s.phase === 'final') recordFinal(s);
   if (fresh && s.phase === 'final') for (let i = 0; i < 45; i++) {
     const c = el('i', { className: 'confetti' });
     c.style.cssText = `left:${Math.random() * 100}%;animation-delay:${Math.random()}s;background:hsl(${Math.random() * 360} 70% 60%)`;

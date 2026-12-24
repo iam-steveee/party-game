@@ -1,4 +1,4 @@
-let Chess, picked = null, promoting = null, ply = -1, flipped = false, view = null, turnStart = 0, clock = null, nextFlag = 0;
+let Chess, picked = null, promoting = null, ply = -1, flipped = false, view = null, premove = null, engine = null, analysis = null, turnStart = 0, clock = null, nextFlag = 0;
 const NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 addEventListener('load', () => import('https://cdn.jsdelivr.net/npm/chess.js@1.0.0/+esm')
   .then(m => { Chess = m.Chess; refresh(true); }).catch(() => note('Chess rules failed to load. Reload the page.')));
@@ -25,6 +25,7 @@ function chessView(s) {
   }
   const c = s.chess;
   if (!c) return [];
+  if (c.moves.length < ply) premove = null;
   if (c.moves.length !== ply) { ply = c.moves.length; picked = promoting = view = null; }
   const game = new Chess();
   let broken = false;
@@ -44,6 +45,16 @@ function chessView(s) {
   const mine = !over && c.you === side;
   clock = c.timed ? { w: c.wms, b: c.bms, turn: over ? null : side } : null;
   const send = (from, to, promo = '') => { picked = promoting = null; return act('chess_move', { p_move: from + to + promo, p_ply: c.moves.length }).catch(fail); };
+  if (over && c.you && !broken) {
+    const winner = game.isCheckmate() ? (side === 'w' ? 'b' : 'w') : why ? (who === 'w' ? 'b' : 'w') : null;
+    record(s, winner === c.you, winner ? (winner === c.you ? 'Won' : 'Lost') : 'Draw');
+  }
+  if (over) premove = null;
+  if (mine && premove) {
+    const [from, to] = premove; premove = null;
+    const legal = to && game.moves({ square: from, verbose: true }).find(m => m.to === to);
+    if (legal) queueMicrotask(() => send(from, to, legal.promotion ? 'q' : ''));
+  }
   const at = view ?? c.moves.length, pos = new Chess();
   for (const m of c.moves.slice(0, at)) { try { pos.move({ from: m.slice(0, 2), to: m.slice(2, 4), promotion: m[4] }); } catch { break; } }
   const targets = mine && view === null && picked ? game.moves({ square: picked, verbose: true }) : [];
@@ -51,10 +62,15 @@ function chessView(s) {
   const board = el('div', { className: 'board' });
   for (let row = 0; row < 8; row++) for (let col = 0; col < 8; col++) {
     const file = flip ? 7 - col : col, rank = flip ? row + 1 : 8 - row, sq = 'abcdefgh'[file] + rank, p = pos.get(sq);
-    const cls = ['sq', (file + rank) % 2 ? 'dark' : 'light', (previous.slice(0, 2) === sq || previous.slice(2, 4) === sq) && 'last', picked === sq && 'sel',
+    const cls = ['sq', (file + rank) % 2 ? 'dark' : 'light', (previous.slice(0, 2) === sq || previous.slice(2, 4) === sq) && 'last', (picked === sq || premove?.includes(sq)) && 'sel',
       targets.some(t => t.to === sq) && 'hint', p && p.type === 'k' && p.color === pos.turn() && pos.isCheck() && 'check'].filter(Boolean).join(' ');
     const b = el('button', { type: 'button', id: 'sq-' + sq, className: cls, ariaLabel: sq + (p ? ` ${p.color === 'w' ? 'white' : 'black'} ${NAMES[p.type]}` : '') }, p && piece(p.color + p.type.toUpperCase()), el('small', { textContent: sq.toUpperCase() }));
     b.onclick = () => {
+      if (!mine && view === null && c.you && !over) {
+        if (premove?.length === 1 && premove[0] !== sq) premove = [premove[0], sq];
+        else premove = !premove && p && p.color === c.you ? [sq] : null;
+        return render(s);
+      }
       if (!mine || view !== null) return;
       const move = targets.find(t => t.to === sq);
       if (move && move.promotion) promoting = [picked, sq];
@@ -82,6 +98,14 @@ function chessView(s) {
   const go = n => { view = n >= c.moves.length ? null : Math.max(0, n); picked = null; render(s); };
   const nav = [['⏮', 0], ['◀', at - 1], ['▶', at + 1], ['⏭', c.moves.length]].map(([t, n], i) => Object.assign(btn(t, () => go(n)), { id: 'nav' + i }));
   out.push(el('div', { className: 'row' }, ...nav), el('small', { textContent: view === null ? 'Live position' : `Reviewing move ${at} of ${c.moves.length}` }));
+  if (over) {
+    const fen = pos.fen();
+    out.push(btn('Analyse this position', () => {
+      analysis = { fen, text: 'Thinking…' }; render(s);
+      analyse(fen, text => { analysis = { fen, text }; render(s); });
+    }, analysis?.text === 'Thinking…'));
+    if (analysis?.fen === fen) out.push(el('p', { textContent: analysis.text }));
+  }
   out.push(btn('Flip board', () => { flipped = !flipped; render(s); }), el('p', { textContent: moves }),
     btn('Copy PGN', () => navigator.clipboard.writeText(game.pgn()).then(() => note('PGN copied'))));
   return out;
@@ -91,3 +115,21 @@ addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft') document.getElementById('nav1')?.click();
   if (e.key === 'ArrowRight') document.getElementById('nav2')?.click();
 });
+function analyse(fen, done) {
+  try {
+    engine ??= new Worker(URL.createObjectURL(new Blob(["importScripts('https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js')"], { type: 'text/javascript' })));
+  } catch { return done('The analysis engine could not load'); }
+  const sign = fen.split(' ')[1] === 'w' ? 1 : -1;
+  let score = '';
+  engine.onerror = () => { engine = null; done('The analysis engine could not load'); };
+  engine.onmessage = e => {
+    const line = String(e.data), m = line.match(/score (cp|mate) (-?\d+)/);
+    if (m) score = m[1] === 'cp' ? `Evaluation ${(sign * m[2] / 100).toFixed(2)} (+ favours White)` : `Forced mate for ${sign * m[2] > 0 ? 'White' : 'Black'}`;
+    if (line.startsWith('bestmove')) {
+      const best = line.split(' ')[1];
+      done(best === '(none)' ? 'No moves left in this position' : `${score}. Best move: ${best.slice(0, 2).toUpperCase()} → ${best.slice(2, 4).toUpperCase()}`);
+    }
+  };
+  engine.postMessage('position fen ' + fen);
+  engine.postMessage('go depth 14');
+}
