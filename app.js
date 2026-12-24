@@ -3,7 +3,7 @@ const app = $('app'), msg = $('msg'), chat = $('chat'), log = $('log'), timer = 
 const db = supabase.createClient(CFG.url, CFG.key);
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
 const prefs = store.get('prefs', { theme: '', accent: '#c25a28', size: '16', calm: false });
-let code = '', phase = '', last = '', lastChat = '', drafts = {}, named = false, opened = false, seq = 0, channel = null, ends = 0, span = 0, fired = false;
+let code = '', phase = '', last = '', lastChat = '', drafts = {}, named = false, opened = false, seq = 0, channel = null, ends = 0, span = 0, fired = false, editing = null, query = '', invitePass = '';
 
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids.filter(k => k || k === 0)); return n; };
 const note = t => { msg.textContent = t; };
@@ -21,13 +21,13 @@ async function act(fn, args = {}) { await rpc(fn, { p_code: code, ...args }); po
 function listen() {
   if (channel) return;
   let wait;
-  channel = db.channel('room-' + code).on('broadcast', { event: 'poke' }, () => { clearTimeout(wait); wait = setTimeout(refresh, 60); })
-    .subscribe(status => { if (status === 'SUBSCRIBED') poke(); });
+  channel = bindDraw(db.channel('room-' + code)).on('broadcast', { event: 'poke' }, () => { clearTimeout(wait); wait = setTimeout(refresh, 60); })
+    .subscribe(status => { if (status === 'SUBSCRIBED') { poke(); sendDraw('sync', {}); } });
 }
 function unlisten() { if (channel) db.removeChannel(channel); channel = null; }
-function enter(c) { code = c; history.replaceState(null, '', '?room=' + c); listen(); return refresh(true); }
+function enter(c) { code = c; query = ''; listen(); return refresh(true); }
 async function copy() {
-  const link = `${location.origin}${location.pathname}?room=${code}`;
+  const link = location.origin + location.pathname + (query || '?room=' + code);
   try { await navigator.clipboard.writeText(link); note('Invite link copied: ' + link); } catch { prompt('Copy this invite link:', link); }
 }
 function show(nodes, animate) { nodes.forEach((n, i) => n.style.setProperty('--i', i)); app.className = animate ? 'enter' : ''; app.replaceChildren(...nodes); }
@@ -43,23 +43,24 @@ function preferences() {
 }
 
 async function home(prefill = '') {
-  unlisten(); code = phase = last = lastChat = ''; drafts = {}; ends = 0; chat.hidden = true; log.replaceChildren();
-  history.replaceState(null, '', prefill ? '?room=' + prefill : location.pathname);
+  unlisten(); code = phase = last = lastChat = ''; drafts = {}; ends = 0; chat.hidden = true; log.replaceChildren(); hidePad();
+  query = prefill ? '?room=' + prefill + (invitePass ? '&password=' + encodeURIComponent(invitePass) : '') : '';
+  history.replaceState(null, '', query || location.pathname);
   const name = el('input', { placeholder: 'Your display name', maxLength: 24, ariaLabel: 'Your display name', value: store.get('name', '') });
   const join = el('input', { placeholder: 'Room code', maxLength: 6, ariaLabel: 'Room code', value: prefill });
-  const pass = el('input', { type: 'password', placeholder: 'Password (only if the room has one)', ariaLabel: 'Room password' });
+  const pass = el('input', { type: 'password', placeholder: 'Password (only if the room has one)', ariaLabel: 'Room password', value: prefill ? invitePass : '' });
   const need = () => { const n = name.value.trim(); if (!n) throw new Error('Enter your name first'); store.set('name', n); return n; };
   const create = mode => async () => enter(await rpc('create_room', { p_name: need(), p_mode: mode }));
   const recent = el('div');
   show([box('Your name', name),
-    box('Start a room', btn('Create Truth Room', create('truth'), false, 'primary'), btn('Create Would You Rather', create('wyr'))),
+    box('Start a room', btn('Create Truth Room', create('truth'), false, 'primary'), btn('Create Would You Rather', create('wyr')), btn('Create Chess', create('chess')), btn('Create Draw & Guess', create('draw')), btn('Create Taboo', create('taboo'))),
     box('Join a room', join, pass, btn('Join', async () => {
       const c = await rpc('join_room', { p_code: join.value, p_name: need(), p_password: pass.value });
       if (!c) throw new Error('Room not available or wrong password');
       await enter(c);
     }, false, 'primary')), recent, preferences()], true);
   const rooms = await rpc('my_rooms').catch(() => []);
-  if (rooms.length) recent.replaceChildren(box('Your rooms', ...rooms.map(r => btn(`${r.code} · ${r.mode === 'wyr' ? 'Would You Rather' : 'Truth Room'} · ${r.phase}`, () => enter(r.code)))));
+  if (rooms.length) recent.replaceChildren(box('Your rooms', ...rooms.map(r => btn(`${r.code} · ${({ truth: 'Truth Room', wyr: 'Would You Rather', chess: 'Chess', draw: 'Draw & Guess', taboo: 'Taboo' })[r.mode]} · ${r.phase}`, () => enter(r.code)))));
 }
 
 async function refresh(force) {
@@ -73,10 +74,13 @@ async function refresh(force) {
     return home(asked);
   }
   if (msg.textContent === 'Reconnecting…') note('');
-  const { chat: lines, left, ...game } = s;
+  const { chat: lines, left, elapsed, ...game } = s;
+  turnStart = Date.now() - (elapsed ?? 0);
   ends = left == null ? 0 : Date.now() + left * 1000; span = s.settings[s.phase] ?? 0;
   if (left > 0) fired = false;
   if (s.host && left === 0) db.rpc('advance', { p_code: asked, p_from: s.phase }).then(({ error }) => { if (!error) { poke(); refresh(); } });
+  const next = '?room=' + s.code + (s.locked ? '&password=' + encodeURIComponent(s.password ?? 'hidden') : '');
+  if (next !== query) { query = next; history.replaceState(null, '', next); }
   renderChat(lines ?? []);
   const key = JSON.stringify(game);
   if (force || key !== last) { last = key; render(s); }
@@ -126,46 +130,58 @@ function settings(s) {
   const save = (extra, password = null) => async () => {
     const p = { ...s.settings, ...drafts.set, ...extra };
     for (const [k] of FIELDS) p[k] = Number(p[k]);
-    await rpc('configure', { p_code: code, p, p_password: password });
+    await rpc('configure', { p_code: code, p, p_password: null });
+    if (password !== null) await rpc('set_password', { p_code: code, p_password: password, p_show: null });
     delete drafts.set; delete drafts.pass; poke(); await refresh(true); note('Settings saved');
   };
-  const nums = FIELDS.map(([k, label, min, max]) => { const i = el('input', { id: 'set_' + k, type: 'number', min, max, value: now[k], oninput: () => put(k, i.value) }); return el('label', {}, label, i); });
+  const nums = FIELDS.filter(f => (s.mode !== 'chess' || f[0] === 'capacity') && !(f[0] === 'vote' && ['draw', 'taboo'].includes(s.mode))).map(([k, label, min, max]) => { const i = el('input', { id: 'set_' + k, type: 'number', min, max, value: now[k], oninput: () => put(k, i.value) }); return el('label', {}, label, i); });
   const source = el('select', { id: 'set_source', onchange: () => put('source', source.value) }, ...opts(SOURCES)); source.value = now.source;
   const late = el('input', { type: 'checkbox', checked: now.late, onchange: () => put('late', late.checked) });
   const pass = el('input', { id: 'pass', type: 'password', placeholder: s.locked ? 'New password (one is set)' : 'Password (optional)', ariaLabel: 'Room password', value: drafts.pass ?? '', oninput: () => drafts.pass = pass.value });
+  const share = el('input', { type: 'checkbox', checked: s.shown, disabled: !s.locked, onchange: () => act('set_password', { p_password: null, p_show: share.checked }).catch(fail) });
   const saved = store.get('presets', {});
   const d = el('details', { className: 'card', open: opened }, el('summary', { textContent: 'Room settings' }),
-    ...Object.entries({ ...PRESETS, ...saved }).map(([n, v]) => btn(n, save(v), false, 'chip')),
-    ...nums, el('label', {}, 'Question source', source), el('label', {}, late, ' Allow joining after the game starts'), pass,
+    ...Object.entries(PRESETS).map(([n, v]) => btn(n, save(v), false, 'chip')),
+    ...Object.entries(saved).map(([n, v]) => el('div', { className: 'row' }, btn(n, save(v)), btn('Delete', () => { if (!confirm(`Delete preset “${n}”?`)) return; delete saved[n]; store.set('presets', saved); render(s); }))),
+    ...nums, el('label', {}, 'Question source', source), el('label', {}, late, ' Allow joining after the game starts'), pass, el('label', {}, share, s.locked ? ' Show password to everyone (screen and link)' : ' Show password to everyone (save a password first)'),
     btn('Save settings', () => save({}, drafts.pass || null)(), false, 'primary'),
     s.locked && btn('Remove password', save({}, '')),
-    btn('Save these as my preset', () => { const n = prompt('Preset name'); if (n?.trim()) { store.set('presets', { ...saved, [n.trim()]: s.settings }); render(s); } }));
+    btn('Save these as my preset', () => { const n = prompt('Preset name'); if (n?.trim()) { const p = { ...s.settings, ...drafts.set }; for (const [k] of FIELDS) p[k] = Number(p[k]); store.set('presets', { ...saved, [n.trim()]: p }); render(s); } }));
   d.ontoggle = () => opened = d.open;
+  if (s.mode === 'chess') d.classList.add('chess');
   return d;
 }
 
 function render(s) {
   const fresh = s.phase !== phase;
-  if (fresh) { phase = s.phase; drafts = {}; named = false; }
+  if (fresh) { phase = s.phase; drafts = {}; named = false; editing = null; }
   const active = document.activeElement, id = active?.id, caret = active?.selectionStart;
-  const answers = s.answers ?? [], wyr = s.mode === 'wyr', set = s.settings, myq = s.myq ?? [];
-  const out = [el('h2', { textContent: `Room ${s.code}${s.locked ? ' · password' : ''}` }), btn('Copy invite link', copy)];
-  if (s.paused && !s.host) out.push(el('p', { className: 'banner', textContent: 'Paused: waiting for the host to reconnect.' }));
-  if (s.question && s.phase !== 'final') out.push(el('small', { textContent: `Question ${s.total - s.remaining} of ${s.total}` }), el('h3', { className: 'question', textContent: s.question.body }));
+  const answers = s.answers ?? [], wyr = s.mode === 'wyr', set = s.settings, myq = s.myq ?? [], chessMode = s.mode === 'chess', wordMode = s.mode === 'draw' || s.mode === 'taboo';
+  const out = [el('h2', { textContent: `Room ${s.code}` }), btn('Copy invite link', copy)];
+  if (s.locked) out.splice(1, 0, el('p', { textContent: 'Password: ' + (s.password ?? 'hidden') }));
+  if (s.paused && !s.host && !chessMode) out.push(el('p', { className: 'banner', textContent: 'Paused: waiting for the host to reconnect.' }));
+  if (s.question && s.phase !== 'final') out.push(el('small', { textContent: `${wordMode ? 'Word' : 'Question'} ${s.total - s.remaining} of ${s.total}` }), el('h3', { className: 'question', textContent: s.question.body }));
   if (s.phase === 'lobby') {
-    if (set.source !== 'builtin' && set.perPlayer > 0) {
-      const q = field('q', wyr ? 'Your question: option A' : 'Write your own question', 200), o = wyr && field('o', 'Option B', 200);
-      out.push(box(`Your questions ${myq.length}/${set.perPlayer} · ${s.pool} in the pool`, ...myq.map(t => el('p', { textContent: t })), q, o,
-        btn('Add question', async () => {
-          await rpc('add_question', { p_code: code, p_body: wyr ? 'Would you rather…' : q.value, p_a: wyr ? q.value : null, p_b: wyr ? o.value : null });
-          drafts = {}; poke(); await refresh(true); note('Question added');
-        }, myq.length >= set.perPlayer)));
+    if (!chessMode && ((set.source !== 'builtin' && set.perPlayer > 0) || myq.length)) {
+      const taboo = s.mode === 'taboo', q = field('q', wyr ? 'Your question: option A' : wordMode ? 'Add your own word' : 'Write your own question', 200), o = (wyr || taboo) && field('o', taboo ? 'Banned words, comma separated' : 'Option B', 200);
+      const reset = () => { editing = null; delete drafts.q; delete drafts.o; };
+      const rows = myq.map(m => el('div', { className: 'row' }, el('span', { textContent: wyr ? `${m.a} / ${m.b}` : m.a ? `${m.body} (${m.a})` : m.body }),
+        btn('Edit', () => { editing = m.id; drafts.q = wyr ? m.a : m.body; drafts.o = (s.mode === 'taboo' ? m.a : m.b) ?? ''; render(s); $('q').focus(); }),
+        btn('Delete', async () => { if (!confirm('Delete this question?')) return; if (editing === m.id) reset(); await act('delete_question', { p_id: m.id }); })));
+      const submit = async () => {
+        const was = editing;
+        await rpc(was ? 'edit_question' : 'add_question', { p_code: code, ...(was && { p_id: was }), p_body: wyr ? 'Would you rather…' : q.value, p_a: wyr ? q.value : o ? o.value : null, p_b: wyr ? o.value : null });
+        reset(); poke(); await refresh(true); note(was ? 'Question updated' : 'Question added');
+      };
+      out.push(box(`Your questions ${myq.length}/${set.perPlayer} · ${s.pool} in the pool`, ...rows, q, o,
+        btn(editing ? 'Save question' : 'Add question', submit, !editing && myq.length >= set.perPlayer, 'primary'),
+        editing && btn('Cancel edit', () => { reset(); render(s); })));
     }
     if (s.host) out.push(settings(s));
-    else out.push(el('p', { textContent: `${set.answer || 'No limit'}s to answer · up to ${set.capacity} players · ${set.perPlayer} questions each` }),
+    else out.push(el('p', { textContent: chessMode ? 'Tap ready to play. Others can watch.' : `${set.answer || 'No limit'}s to answer · up to ${set.capacity} players · ${set.perPlayer} questions each` }),
       btn(s.players.find(p => p.me).ready ? 'Not ready' : 'I’m ready', () => act('toggle_ready'), false, 'primary'));
   }
-  if (s.phase === 'answer') {
+  if (s.phase === 'answer' && !wordMode) {
     if (wyr) for (const k of ['a', 'b']) out.push(btn(s.question[k], () => act('submit', { p_body: k, p_named: false }), false, 'choice'));
     else {
       const t = field('answer', 'Your answer', 300, 'textarea');
@@ -175,18 +191,20 @@ function render(s) {
     if (s.sent) out.push(el('p', { textContent: '✓ Saved. You can change it until answers close.' }));
   }
   if (s.phase === 'vote') for (const a of answers) out.push(card(a, s));
-  if (s.phase === 'results') {
+  if (s.phase === 'results' && !wordMode) {
     if (wyr) for (const k of ['a', 'b']) {
       const n = answers.filter(x => x.body === k).length, pct = Math.round(n * 100 / (answers.length || 1));
       out.push(el('div', { className: 'card' }, el('p', { textContent: `${s.question[k]}: ${n} (${pct}%)` }), el('div', { className: 'bar' }, el('i', { style: `width:${pct}%` }))));
     } else for (const a of [...answers].sort((x, y) => y.votes - x.votes)) out.push(card(a, s));
   }
   if (s.phase === 'final') out.push(el('h2', { className: 'question', textContent: wyr ? 'Game over. Thanks for playing!' : 'Final leaderboard' }));
-  const ranked = !wyr && ['results', 'final'].includes(s.phase);
+  if (chessMode) out.push(...chessView(s));
+  if (wordMode) out.push(...wordView(s));
+  const ranked = !wyr && s.mode !== 'taboo' && ['results', 'final'].includes(s.phase);
   const people = ranked ? [...s.players].sort((a, b) => b.score - a.score) : s.players;
   const need = Math.ceil((people.length - 1) / 2);
   out.push(el('ul', { className: s.phase === 'final' && !wyr ? 'winner' : '' }, ...people.map(p => el('li', { className: p.online ? 'on' : '' },
-    el('span', { textContent: `${ranked ? '#' + (1 + people.filter(q => q.score > p.score).length) + ' ' : ''}${p.name}${p.host ? ' (host)' : ''}${p.me ? ' (you)' : ''}${wyr ? '' : ' · ' + p.score}${s.phase === 'lobby' && p.ready ? ' · ready' : ''}${s.phase === 'answer' && p.done ? ' · answered' : ''}${p.online ? '' : ' · offline'}` }),
+    el('span', { textContent: `${ranked ? '#' + (1 + people.filter(q => q.score > p.score).length) + ' ' : ''}${p.name}${p.host ? ' (host)' : ''}${p.me ? ' (you)' : ''}${wyr || chessMode || s.mode === 'taboo' ? '' : ' · ' + p.score}${s.phase === 'lobby' && p.ready ? ' · ready' : ''}${s.phase === 'answer' && p.done ? ' · answered' : ''}${p.online ? '' : ' · offline'}` }),
     s.host && !p.me && btn('Kick', () => confirm(`Kick ${p.name}?`) && act('moderate', { p_pid: p.id, p_action: 'kick' })),
     s.host && !p.me && btn('Ban', () => { const why = prompt(`Reason for banning ${p.name}?`); return why?.trim() && act('moderate', { p_pid: p.id, p_action: 'ban', p_reason: why }); }),
     !s.host && !p.me && !p.host && btn(`Vote kick ${p.kicks}/${need}`, () => confirm(`Vote to kick ${p.name}?`) && act('vote_kick', { p_pid: p.id }))))));
@@ -194,7 +212,7 @@ function render(s) {
   if (s.host) {
     if (s.phase === 'final') out.push(btn('Play again (back to lobby)', () => act('to_lobby'), false, 'primary'));
     else {
-      out.push(btn({ lobby: 'Start game', answer: 'Close answers', vote: 'Close voting', results: s.remaining ? 'Next question' : 'Show final leaderboard' }[s.phase], () => act('advance', { p_from: s.phase }), false, 'primary'));
+      if (!chessMode) out.push(btn({ lobby: 'Start game', answer: wordMode ? 'End turn' : 'Close answers', vote: 'Close voting', results: s.remaining ? (wordMode ? 'Next turn' : 'Next question') : 'Show final leaderboard' }[s.phase], () => act('advance', { p_from: s.phase }), false, 'primary'));
       if (s.phase !== 'lobby') out.push(btn('End game', () => confirm('End this game and reset scores?') && act('to_lobby')));
     }
   } else if (['lobby', 'results', 'final'].includes(s.phase)) out.push(el('p', { textContent: 'Waiting for the host…' }));
@@ -222,6 +240,8 @@ $('say').onsubmit = async e => {
   applyPrefs();
   const { data } = await db.auth.getSession();
   if (!data.session) { const { error } = await db.auth.signInAnonymously(); if (error) return fail(error); }
+  const given = new URLSearchParams(location.search).get('password');
+  if (given && given !== 'hidden') invitePass = given;
   const wanted = (new URLSearchParams(location.search).get('room') || location.hash.slice(1)).toUpperCase();
   if (wanted) { code = wanted; listen(); await refresh(true); } else await home();
   setInterval(() => refresh(), 3000);
