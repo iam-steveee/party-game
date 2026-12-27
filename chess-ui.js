@@ -95,7 +95,7 @@ function chessView(s) {
   })));
   if (c.you && !over) out.push(el('div', { className: 'row' },
     btn(c.offer && c.offer !== c.you ? 'Accept draw' : c.offer === c.you ? 'Draw offered' : 'Offer draw', () => act('chess_action', { p_action: 'draw' }), c.offer === c.you),
-    btn('Resign', () => confirm('Resign this game?') && act('chess_action', { p_action: 'resign' }))));
+    btn('Resign', async () => await ask('Resign this game?') && act('chess_action', { p_action: 'resign' }))));
   const go = n => { view = n >= c.moves.length ? null : Math.max(0, n); picked = null; render(s); };
   const nav = [['⏮', 0], ['◀', at - 1], ['▶', at + 1], ['⏭', c.moves.length]].map(([t, n], i) => Object.assign(btn(t, () => go(n)), { id: 'nav' + i }));
   out.push(el('div', { className: 'row' }, ...nav), el('small', { textContent: view === null ? 'Live position' : `Reviewing move ${at} of ${c.moves.length}` }));

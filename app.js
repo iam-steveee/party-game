@@ -28,7 +28,7 @@ function unlisten() { if (channel) db.removeChannel(channel); channel = null; }
 function enter(c) { code = c; query = ''; listen(); return refresh(true); }
 async function copy() {
   const link = location.origin + location.pathname + (query || '?room=' + code);
-  try { await navigator.clipboard.writeText(link); note('Invite link copied: ' + link); } catch { prompt('Copy this invite link:', link); }
+  try { await navigator.clipboard.writeText(link); note('Invite link copied: ' + link); } catch { await askText('Copy this invite link:', link); }
 }
 function show(nodes, animate) { nodes = nodes.filter(Boolean); nodes.forEach((n, i) => n.style.setProperty('--i', i)); app.className = animate ? 'enter' : ''; app.replaceChildren(...nodes); }
 function applyPrefs() { const d = document.documentElement; d.dataset.theme = prefs.theme; d.dataset.calm = prefs.calm ? '1' : ''; d.style.setProperty('--acc', prefs.accent); d.style.fontSize = prefs.size + 'px'; }
@@ -43,7 +43,7 @@ function preferences() {
 }
 
 async function home(prefill = '') {
-  delete document.body.dataset.game; $('head').replaceChildren(); shownMode = ''; openMenus.clear(); unlisten(); code = phase = last = lastChat = ''; drafts = {}; ends = 0; chat.hidden = true; log.replaceChildren(); resetSocial(); hidePad(); $('idle').hidden = true;
+  delete document.body.dataset.game; delete document.body.dataset.team; $('head').replaceChildren(); shownMode = ''; openMenus.clear(); unlisten(); code = phase = last = lastChat = ''; drafts = {}; ends = 0; chat.hidden = true; log.replaceChildren(); resetSocial(); hidePad(); $('idle').hidden = true;
   query = prefill ? '?room=' + prefill + (invitePass ? '&password=' + encodeURIComponent(invitePass) : '') : '';
   history.replaceState(null, '', query || location.pathname);
   const name = el('input', { placeholder: 'Your display name', maxLength: 24, ariaLabel: 'Your display name', value: store.get('name', '') });
@@ -80,7 +80,8 @@ async function refresh(force) {
   $('idle').hidden = closes == null;
   if (closes != null) $('idleText').textContent = `Room closes in ${Math.floor(closes / 60)}:${String(closes % 60).padStart(2, '0')} because nobody is playing`;
   turnStart = Date.now() - (elapsed ?? 0);
-  ends = left == null ? 0 : Date.now() + left * 1000; span = s.settings[s.phase] ?? 15;
+  const until = left == null ? 0 : Date.now() + left * 1000;
+  if (!until || Math.abs(until - ends) > 1500) ends = until; span = s.settings[s.phase] ?? 15;
   if (left > 0) fired = false;
   if (left === 0) db.rpc('advance', { p_code: asked, p_from: s.phase }).then(({ error }) => { if (!error) { poke(); refresh(); } });
   const next = '?room=' + s.code + (s.locked ? '&password=' + encodeURIComponent(s.password ?? 'hidden') : '');
@@ -117,16 +118,16 @@ function card(a, s) {
     a.secret && el('p', { textContent: `Only you can see: ${a.secret}` }),
     s.phase === 'results' && el('p', { textContent: `${a.votes} likes` }),
     voting && !a.mine && !s.spectator && btn(a.voted ? 'Liked' : 'Like', () => act('cast_vote', { p_answer: a.id }), a.voted),
-    voting && a.mine && anon && btn('Reveal my name', () => confirm('Show your name to everyone? This cannot be undone.') && act('set_named', { p_named: true })),
+    voting && a.mine && anon && btn('Reveal my name', async () => await ask('Show your name to everyone? This cannot be undone.') && act('set_named', { p_named: true })),
     voting && a.mine && !anon && !a.revealed && btn('Hide my name', () => act('set_named', { p_named: false })),
-    s.host && anon && !a.mine && !a.approved && !a.reason && btn('Ask to reveal', () => { const why = prompt('Why should this author be revealed?'); return why?.trim() && act('ask_reveal', { p_answer: a.id, p_reason: why }); }),
+    s.host && anon && !a.mine && !a.approved && !a.reason && btn('Ask to reveal', async () => { const why = await askText('Why should this author be revealed?'); return why?.trim() && act('ask_reveal', { p_answer: a.id, p_reason: why }); }),
     a.reason && el('p', { textContent: `Host asks to reveal this author: ${a.reason}` }),
     a.reason && !s.host && !s.spectator && btn(a.agreed ? 'Approved' : 'Approve reveal', () => act('approve_reveal', { p_answer: a.id }), a.agreed));
 }
 
 const GAMES = { truth: 'Truth Room', wyr: 'Would You Rather', draw: 'Draw & Guess', chess: 'Chess', taboo: 'Taboo' };
 const USE = { truth: ['capacity', 'perPlayer', 'rounds', 'answer', 'vote'], wyr: ['capacity', 'perPlayer', 'rounds', 'answer'], draw: ['capacity', 'rounds', 'answer'], taboo: ['capacity', 'rounds', 'answer'], chess: ['capacity'] };
-const FIELDS = [['capacity', 'Room capacity', 2, 25], ['perPlayer', 'Questions each player can submit', 0, 20], ['rounds', 'Built-in rounds', 1, 30], ['answer', 'Answer seconds (0 = no limit)', 0, 300], ['vote', 'Voting seconds (0 = no limit)', 0, 300]];
+const FIELDS = [['capacity', 'Room capacity', 2, 25], ['perPlayer', 'Questions each player can submit', 0, 20], ['rounds', 'Rounds', 1, 30], ['answer', 'Answer seconds (0 = no limit)', 0, 300], ['vote', 'Voting seconds (0 = no limit)', 0, 300]];
 const SOURCES = [['auto', 'Custom ones, or built-in if none'], ['players', 'Custom only'], ['builtin', 'Built-in only'], ['both', 'Both']];
 let saveTimer = null, shownMode = '';
 const openMenus = new Set();
@@ -167,8 +168,8 @@ function settings(s) {
     s.locked && toggle('Show password to everyone', null, s.shown, on => act('set_password', { p_password: null, p_show: on }).catch(fail)),
     el('h4', { textContent: 'Your presets for this game' }),
     ...Object.entries(saved).map(([n, v]) => el('div', { className: 'row' }, btn(n, () => push(v)), btn('Delete', () => { delete saved[n]; store.set(key, saved); render(s); }))),
-    btn('Save current settings as preset', () => {
-      const n = prompt('Preset name');
+    btn('Save current settings as preset', async () => {
+      const n = await askText('Preset name');
       if (!n?.trim()) return;
       store.set(key, { ...saved, [n.trim()]: Object.fromEntries(keys.map(k => [k, now[k]])) }); render(s);
     }));
@@ -179,7 +180,7 @@ function settings(s) {
 function render(s) {
   const fresh = s.phase !== phase || s.mode !== shownMode;
   if (fresh) { phase = s.phase; shownMode = s.mode; drafts = {}; named = false; editing = null; }
-  document.body.dataset.game = s.mode;
+  document.body.dataset.game = s.mode; delete document.body.dataset.team;
   const active = document.activeElement, id = active?.id, caret = active?.selectionStart;
   const answers = s.answers ?? [], wyr = s.mode === 'wyr', set = s.settings, myq = s.myq ?? [], chessMode = s.mode === 'chess', wordMode = s.mode === 'draw' || s.mode === 'taboo';
   const watching = !!s.spectator, lobby = s.phase === 'lobby', out = [];
@@ -188,14 +189,15 @@ function render(s) {
   if (!s.team_lock || s.host) out.push(btn(s.queued ? `Queued to ${watching ? 'play' : 'spectate'} after this ${chessMode ? 'match' : 'round'} · tap to cancel` : watching ? 'Tap to Play' : 'Tap to Join Spectator',
     () => act('switch_role'), false, s.queued ? 'queued' : watching ? 'primary' : ''));
   else out.push(el('p', { className: 'banner', textContent: 'Team Lock is on. Only the host can move people.' }));
-  if (s.question && s.phase !== 'final') out.push(el('small', { textContent: `${wordMode ? 'Word' : 'Question'} ${s.total - s.remaining} of ${s.total}` }), el('h3', { className: 'question', textContent: s.question.body }));
+  if (s.question && s.phase !== 'final') out.push(el('small', { textContent: wordMode ? `Round ${s.round ?? 1} of ${set.rounds}` : `Round ${s.total - s.remaining} of ${s.total}` }), el('h3', { className: 'question', textContent: s.question.body }));
+  if (s.reconnecting) out.push(el('p', { className: 'banner', textContent: `${s.reconnecting} is reconnecting. The timer is paused.` }));
   if (lobby) {
     if (!watching && !chessMode && !wordMode && ((set.source !== 'builtin' && set.perPlayer > 0) || myq.length)) {
       const q = field('q', wyr ? 'Your question: option A' : 'Write your own question', 200), o = wyr && field('o', 'Option B', 200);
       const reset = () => { editing = null; delete drafts.q; delete drafts.o; };
       const rows = myq.map(m => el('div', { className: 'row' }, el('span', { textContent: wyr ? `${m.a} / ${m.b}` : m.body }),
         btn('Edit', () => { editing = m.id; drafts.q = wyr ? m.a : m.body; drafts.o = m.b ?? ''; render(s); }),
-        btn('Delete', () => { if (!confirm('Delete this question?')) return; if (editing === m.id) reset(); return act('delete_question', { p_id: m.id }); })));
+        btn('Delete', async () => { if (!await ask('Delete this question?')) return; if (editing === m.id) reset(); return act('delete_question', { p_id: m.id }); })));
       const submit = async () => {
         const was = editing;
         await rpc(was ? 'edit_question' : 'add_question', { p_code: code, ...(was && { p_id: was }), p_body: wyr ? 'Would you rather…' : q.value, p_a: wyr ? q.value : null, p_b: wyr ? o.value : null });
@@ -241,14 +243,12 @@ function render(s) {
     const actions = [
       !p.host && !watching && btn('Propose as host', () => act('start_vote', { p_kind: 'host', p_target: p.id })),
       s.host && btn(spec ? 'Move to game' : 'Move to spectators', () => act('move_member', { p_pid: p.id })),
-      s.host && !p.me && btn('Kick', () => confirm(`Kick ${p.name}?`) && act('moderate', { p_pid: p.id, p_action: 'kick' })),
-      s.host && !p.me && btn('Ban', () => { const why = prompt(`Reason for banning ${p.name}?`); return why?.trim() && act('moderate', { p_pid: p.id, p_action: 'ban', p_reason: why }); }),
+      s.host && !p.me && btn('Kick', async () => await ask(`Kick ${p.name}?`) && act('moderate', { p_pid: p.id, p_action: 'kick' })),
+      s.host && !p.me && btn('Ban', async () => { const why = await askText(`Reason for banning ${p.name}?`); return why?.trim() && act('moderate', { p_pid: p.id, p_action: 'ban', p_reason: why }); }),
       !s.host && !watching && !spec && !p.me && !p.host && btn('Vote Kick', () => act('start_vote', { p_kind: 'kick', p_target: p.id }))].filter(Boolean);
-    const menu = actions.length > 0 && el('details', { className: 'menu', open: openMenus.has(p.id) }, el('summary', { textContent: '⋯', ariaLabel: 'Actions for ' + p.name }), ...actions);
-    if (menu) menu.ontoggle = () => menu.open ? openMenus.add(p.id) : openMenus.delete(p.id);
     const score = spec || wyr || chessMode || s.mode === 'taboo' ? '' : ` · ${p.score}`;
-    return el('li', { className: p.online ? 'on' : '' }, el('span', { textContent: `${ranked && !spec ? '#' + (1 + people.filter(q => q.score > p.score).length) + ' ' : ''}${p.name}${score}` }),
-      ...tags.map(t => el('em', { textContent: t })), menu);
+    return el('li', { className: p.online ? 'on' : '' }, el(actions.length ? 'button' : 'span', { className: 'name', onclick: actions.length ? () => openActions(p.name, actions) : null, textContent: `${ranked && !spec ? '#' + (1 + people.filter(q => q.score > p.score).length) + ' ' : ''}${p.name}${score}` }),
+      ...tags.map(t => el('em', { textContent: t })));
   };
   out.push(box(`Players (${people.length})`, el('ul', { className: s.phase === 'final' && ranked ? 'winner' : '' }, ...people.map(p => person(p, false)))),
     box(`Spectators (${(s.spectators ?? []).length})`, el('ul', {}, ...(s.spectators ?? []).map(p => person(p, true)))));
@@ -268,11 +268,11 @@ function render(s) {
     if (s.phase === 'final') out.push(btn('Play again (back to lobby)', () => act('to_lobby'), false, 'primary'));
     else {
       if (!chessMode && !({ answer: set.answer, vote: set.vote, results: 1 })[s.phase]) out.push(btn({ answer: 'Close answers', vote: 'Close voting' }[s.phase] ?? 'Next', () => act('advance', { p_from: s.phase }), false, 'primary'));
-      out.push(btn('End game', () => confirm('End this game and go back to the lobby?') && act('to_lobby'), false, 'danger'));
+      out.push(btn('End game', async () => await ask('End this game and go back to the lobby?') && act('to_lobby'), false, 'danger'));
     }
   }
   if (!s.host || lobby) out.push(btn(s.host ? 'End room' : 'Leave room', async () => {
-    if (!confirm(s.host ? 'End the room for everyone?' : 'Leave this room?')) return;
+    if (!await ask(s.host ? 'End the room for everyone?' : 'Leave this room?')) return;
     await rpc('leave_room', { p_code: code }); poke(); await home();
   }, false, 'danger'));
   show(out, fresh);

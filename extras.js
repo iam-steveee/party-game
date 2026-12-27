@@ -29,5 +29,5 @@ function statsBox() {
   return el('details', { className: 'card' }, el('summary', { textContent: `Stats and history · ${games.length} games · ${wins} wins` }), ...per,
     el('p', { textContent: badges.join('  ') || 'Finish a game to earn badges.' }),
     ...games.slice(-10).reverse().map(g => el('p', { textContent: `${new Date(g.at).toLocaleDateString()} · ${GAMES[g.mode]} · ${g.result}` })),
-    games.length > 0 && btn('Clear history', () => { if (confirm('Clear your history on this device?')) { store.set('history', []); return home(); } }));
+    games.length > 0 && btn('Clear history', async () => { if (await ask('Clear your history on this device?')) { store.set('history', []); return home(); } }));
 }

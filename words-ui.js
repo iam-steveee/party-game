@@ -65,26 +65,27 @@ function wordView(s) {
   const g = s.game, draw = s.mode === 'draw', roster = s.roster ?? [], out = [];
   const inGame = g && s.phase !== 'lobby' && s.phase !== 'final';
   if (inGame && g.turn !== turn) { turn = g.turn; strokes = []; stroke = null; paint(); }
+  if (!draw && inGame) document.body.dataset.team = g.side;
   canDraw = draw && s.phase === 'answer' && !!g?.mine && !s.choosing;
   if (!canDraw) stroke = null;
   pad.hidden = !draw || !inGame; tools.hidden = !canDraw; if (!canDraw) document.getElementById('picker').hidden = true;
-  const teams = () => [0, 1].map(n => el('p', { textContent: `Team ${'AB'[n]}: ${roster.filter(r => r[1] === n).map(r => r[0]).join(', ') || 'nobody yet'}` }));
+  const teams = () => [0, 1].map(n => el('p', { textContent: `Team ${['Red', 'Blue'][n]}: ${roster.filter(r => r[1] === n).map(r => r[0]).join(', ') || 'nobody yet'}` }));
   if (s.phase === 'lobby') {
     if (s.host) {
       const words = field('words', 'Your words, separated by commas: Cat, New York, Eiffel Tower', 20000, 'textarea');
       out.push(box(`Custom word pack (${s.pool})`, words,
         btn('Add words', async () => { if (!words.value.trim()) return note('Type some words first'); const n = await rpc('add_words', { p_code: code, p_list: words.value }); delete drafts.words; poke(); await refresh(true); note(`${n} words added`); }),
-        s.pool > 0 && btn('Clear word pack', () => confirm('Remove all custom words?') && act('add_words', { p_list: '' }))));
+        s.pool > 0 && btn('Clear word pack', async () => await ask('Remove all custom words?') && act('add_words', { p_list: '' }))));
     }
     if (!draw) out.push(el('p', { textContent: 'Pick a team (at least 2 in each). Anyone who doesn’t pick is placed automatically.' }), ...teams(),
-      !s.spectator && el('div', { className: 'row' }, ...[0, 1].map(n => btn('Join Team ' + 'AB'[n], () => act('set_team', { p_team: n }), s.myTeam === n))));
+      !s.spectator && el('div', { className: 'row' }, ...[0, 1].map(n => btn('Join Team ' + ['Red', 'Blue'][n], () => act('set_team', { p_team: n }), s.myTeam === n))));
     if (!draw && s.host) {
       const quick = el('input', { type: 'checkbox', checked: !!s.settings.quick, onchange: () => act('set_quick', { p_on: quick.checked }).catch(fail) });
       out.push(el('label', {}, quick, ' Quick Six: each turn ends after 6 cards'));
     }
     return out;
   }
-  if (!draw && s.game) out.push(el('h3', { textContent: `Team A ${s.game.scores[0]} · Team B ${s.game.scores[1]}` }));
+  if (!draw && s.game) out.push(el('h3', { textContent: `Red ${s.game.scores[0]} · Blue ${s.game.scores[1]}` }));
   if (!draw) out.push(...teams());
   if (!inGame) return out;
   const entry = (label, fn, action) => {
@@ -103,7 +104,7 @@ function wordView(s) {
     out.push(el('p', { textContent: g.mine ? (draw ? 'Your turn to draw!' : 'You give the clues.') : `${g.perf ?? 'Nobody'} is ${draw ? 'drawing' : 'giving clues'}` }));
     if (!draw && s.question.a) out.push(el('p', { className: 'banner', textContent: 'Banned words: ' + s.question.a }));
     const skip = () => act('taboo_act', { p_action: 'skip', p_q: g.card });
-    if (!draw && g.mine) out.push(entry('Type a clue', 'clue', 'Send'), btn('Skip card', skip));
+    if (!draw && g.mine) out.push(entry('Type a clue', 'clue', 'Send'), btn('Skip card', skip), btn('Skip my turn', () => act('skip_speaker')));
     if (!s.choosing && !s.spectator && !g.mine && !g.got && (draw || myTeamPlays)) out.push(entry('Your guess', 'guess', 'Guess'));
     if (!draw && !s.spectator && !myTeamPlays) out.push(btn('Buzz! They broke a rule', () => act('taboo_act', { p_action: 'buzz', p_q: g.card }), false, 'primary'));
     if (g.got) out.push(el('p', { className: 'tag', textContent: 'You got it!' }));

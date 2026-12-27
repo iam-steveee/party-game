@@ -1,9 +1,10 @@
 const byEl = id => document.getElementById(id);
 const folded = new Map();
-let voteClocks = [], knownNames = null, turnSeen = 0, chatSeen = null, chatOpen = false;
+let lastSetup = null, lastStage = null, voteClocks = [], knownNames = null, turnSeen = 0, chatSeen = null, chatOpen = false;
 function toast(text, kind) {
-  const item = el('div', { className: 'toast ' + kind }, el('span', { textContent: ({ ok: '✅ ', bad: '⚠️ ', info: '👋 ', turn: '🎯 ' })[kind] + text }));
-  item.append(el('button', { type: 'button', textContent: '×', ariaLabel: 'Dismiss', onclick: () => item.remove() }));
+  const item = el('div', { className: 'toast ' + kind }, el('span', { textContent: ({ ok: '✅ ', bad: '⚠️ ', info: '👋 ', turn: '🎯 ', room: '⚙️ ', game: '🎮 ' })[kind] + text }));
+  const shut = el('button', { type: 'button', textContent: '×', ariaLabel: 'Dismiss', hidden: true, onclick: () => item.remove() });
+  item.append(shut); setTimeout(() => shut.hidden = false, 1000);
   byEl('toasts').append(item);
   setTimeout(() => item.remove(), kind === 'bad' ? 9000 : 5000);
 }
@@ -29,7 +30,15 @@ function announce(s) {
     for (const n of knownNames.filter(n => !names.includes(n))) toast(n + ' left', 'info');
   }
   knownNames = names;
-  if (s.game?.mine && s.game.turn !== turnSeen) { turnSeen = s.game.turn; toast(s.mode === 'draw' ? 'Your turn to draw' : 'Your turn to give clues', 'turn'); }
+  if (s.game?.turn && s.game.turn !== turnSeen) {
+    turnSeen = s.game.turn;
+    const verb = s.mode === 'draw' ? 'draw' : 'give clues';
+    toast(s.game.mine ? `Your turn to ${verb}` : `${s.game.perf ?? 'Someone'}’s turn to ${verb}${s.mode === 'taboo' ? ` · Team ${['Red', 'Blue'][s.game.side]} guesses` : ''}`, 'turn');
+  }
+  const setup = JSON.stringify([s.mode, s.settings, s.team_lock, s.locked]), stage = s.phase === 'lobby' ? 'lobby' : s.phase === 'final' ? 'final' : 'playing';
+  if (lastSetup !== null && setup !== lastSetup && !s.host) toast('The host changed the room settings', 'room');
+  if (lastStage !== null && stage !== lastStage) toast({ lobby: 'Back in the lobby', playing: 'The game has started', final: 'Game over' }[stage], 'game');
+  lastSetup = setup; lastStage = stage;
 }
 function peek(lines) {
   if (chatSeen !== null && !chatOpen) for (const l of lines.filter(l => l.at > chatSeen).slice(-3)) {
@@ -47,6 +56,26 @@ function setChat(open) {
   byEl('peek').replaceChildren();
   if (open) { byEl('log').scrollTop = byEl('log').scrollHeight; byEl('line').focus(); }
 }
-function resetSocial() { setChat(false); byEl('fab').hidden = true; showVotes([]); knownNames = chatSeen = null; turnSeen = 0; }
+function resetSocial() { setChat(false); byEl('fab').hidden = true; showVotes([]); knownNames = chatSeen = lastSetup = lastStage = null; turnSeen = 0; }
 byEl('fab').onclick = () => setChat(!chatOpen);
 byEl('close').onclick = byEl('veil').onclick = () => setChat(false);
+// in-page pop-ups replace the browser's own dialogs
+function modal(message, initial) {
+  return new Promise(done => {
+    const field = initial === undefined ? null : el('input', { value: initial, ariaLabel: message });
+    const close = value => { back.remove(); done(value); };
+    const cancel = () => close(field ? null : false);
+    const back = el('div', { className: 'backdrop', onclick: e => { if (e.target === back) cancel(); } },
+      el('form', { className: 'modal', onsubmit: e => { e.preventDefault(); close(field ? field.value : true); } }, el('p', { textContent: message }), field,
+        el('div', { className: 'row' }, el('button', { textContent: 'OK', className: 'primary' }), el('button', { type: 'button', textContent: 'Cancel', onclick: cancel }))));
+    document.body.append(back);
+    field?.focus();
+  });
+}
+function ask(message) { return modal(message); }
+function askText(message, initial = '') { return modal(message, initial); }
+function openActions(title, actions) {
+  const back = el('div', { className: 'backdrop', onclick: e => { if (e.target === back || e.target.tagName === 'BUTTON') back.remove(); } },
+    el('div', { className: 'modal' }, el('h3', { textContent: title }), ...actions, el('button', { type: 'button', textContent: 'Close' })));
+  document.body.append(back);
+}
