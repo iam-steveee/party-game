@@ -77,7 +77,7 @@ function wordView(s) {
         s.pool > 0 && btn('Clear word pack', () => confirm('Remove all custom words?') && act('add_words', { p_list: '' }))));
     }
     if (!draw) out.push(el('p', { textContent: 'Pick a team (at least 2 in each). Anyone who doesn’t pick is placed automatically.' }), ...teams(),
-      el('div', { className: 'row' }, ...[0, 1].map(n => btn('Join Team ' + 'AB'[n], () => act('set_team', { p_team: n }), s.myTeam === n))));
+      !s.spectator && el('div', { className: 'row' }, ...[0, 1].map(n => btn('Join Team ' + 'AB'[n], () => act('set_team', { p_team: n }), s.myTeam === n))));
     if (!draw && s.host) {
       const quick = el('input', { type: 'checkbox', checked: !!s.settings.quick, onchange: () => act('set_quick', { p_on: quick.checked }).catch(fail) });
       out.push(el('label', {}, quick, ' Quick Six: each turn ends after 6 cards'));
@@ -103,8 +103,8 @@ function wordView(s) {
     if (!draw && s.question.a) out.push(el('p', { className: 'banner', textContent: 'Banned words: ' + s.question.a }));
     const skip = () => act('taboo_act', { p_action: 'skip', p_q: g.card });
     if (!draw && g.mine) out.push(entry('Type a clue', 'clue', 'Send'), btn('Skip card', skip));
-    if (!g.mine && !g.got && (draw || myTeamPlays)) out.push(entry('Your guess', 'guess', 'Guess'));
-    if (!draw && !myTeamPlays) out.push(btn('Buzz! They broke a rule', () => act('taboo_act', { p_action: 'buzz', p_q: g.card }), false, 'primary'));
+    if (!s.spectator && !g.mine && !g.got && (draw || myTeamPlays)) out.push(entry('Your guess', 'guess', 'Guess'));
+    if (!draw && !s.spectator && !myTeamPlays) out.push(btn('Buzz! They broke a rule', () => act('taboo_act', { p_action: 'buzz', p_q: g.card }), false, 'primary'));
     if (g.got) out.push(el('p', { className: 'tag', textContent: 'You got it!' }));
   }
   out.push(el('div', { className: 'card' }, ...g.log.slice(-8).map(x => el('p', { textContent: `${x.n}: ${x.t}` }))));

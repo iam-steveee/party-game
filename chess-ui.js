@@ -40,6 +40,7 @@ function chessView(s) {
     : game.isInsufficientMaterial() ? 'Draw: not enough material'
     : game.isThreefoldRepetition() ? 'Draw by threefold repetition'
     : game.isDraw() ? 'Draw by the fifty-move rule'
+    : who === 'aborted' ? 'Match stopped by the host'
     : who === 'agreed' ? 'Draw agreed'
     : why ? `${winner(who)} wins ${why === 'time' ? 'on time' : 'by resignation'}` : '';
   const mine = !over && c.you === side;

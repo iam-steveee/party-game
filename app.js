@@ -30,7 +30,7 @@ async function copy() {
   const link = location.origin + location.pathname + (query || '?room=' + code);
   try { await navigator.clipboard.writeText(link); note('Invite link copied: ' + link); } catch { prompt('Copy this invite link:', link); }
 }
-function show(nodes, animate) { nodes.forEach((n, i) => n.style.setProperty('--i', i)); app.className = animate ? 'enter' : ''; app.replaceChildren(...nodes); }
+function show(nodes, animate) { nodes = nodes.filter(Boolean); nodes.forEach((n, i) => n.style.setProperty('--i', i)); app.className = animate ? 'enter' : ''; app.replaceChildren(...nodes); }
 function applyPrefs() { const d = document.documentElement; d.dataset.theme = prefs.theme; d.dataset.calm = prefs.calm ? '1' : ''; d.style.setProperty('--acc', prefs.accent); d.style.fontSize = prefs.size + 'px'; }
 function preferences() {
   const save = (k, v) => { prefs[k] = v; store.set('prefs', prefs); applyPrefs(); };
@@ -43,7 +43,7 @@ function preferences() {
 }
 
 async function home(prefill = '') {
-  delete document.body.dataset.game; unlisten(); code = phase = last = lastChat = ''; drafts = {}; ends = 0; chat.hidden = true; log.replaceChildren(); hidePad(); $('idle').hidden = true;
+  delete document.body.dataset.game; $('head').replaceChildren(); shownMode = ''; openMenus.clear(); unlisten(); code = phase = last = lastChat = ''; drafts = {}; ends = 0; chat.hidden = true; log.replaceChildren(); hidePad(); $('idle').hidden = true;
   query = prefill ? '?room=' + prefill + (invitePass ? '&password=' + encodeURIComponent(invitePass) : '') : '';
   history.replaceState(null, '', query || location.pathname);
   const name = el('input', { placeholder: 'Your display name', maxLength: 24, ariaLabel: 'Your display name', value: store.get('name', '') });
@@ -54,7 +54,7 @@ async function home(prefill = '') {
   const create = mode => async () => enter(await rpc('create_room', { p_name: need(), p_mode: mode }));
   const recent = el('div');
   show([box('Your profile', avatar, name),
-    box('Start a room', btn('🤫 Create Truth Room', create('truth')), btn('⚖️ Create Would You Rather', create('wyr')), btn('♟️ Create Chess', create('chess')), btn('🎨 Create Draw & Guess', create('draw')), btn('🚫 Create Taboo', create('taboo'))),
+    box('Start a room', btn('Create Game', create('truth'), false, 'primary')),
     box('Join a room', join, pass, btn('Join', async () => {
       const c = await rpc('join_room', { p_code: join.value, p_name: need(), p_password: pass.value });
       if (!c) throw new Error('Room not available or wrong password');
@@ -115,92 +115,113 @@ function card(a, s) {
     a.revealed && tag('Revealed'), a.approved && tag('Reveal approved'),
     a.secret && el('p', { textContent: `Only you can see: ${a.secret}` }),
     s.phase === 'results' && el('p', { textContent: `${a.votes} likes` }),
-    voting && !a.mine && btn(a.voted ? 'Liked' : 'Like', () => act('cast_vote', { p_answer: a.id }), a.voted),
+    voting && !a.mine && !s.spectator && btn(a.voted ? 'Liked' : 'Like', () => act('cast_vote', { p_answer: a.id }), a.voted),
     voting && a.mine && anon && btn('Reveal my name', () => confirm('Show your name to everyone? This cannot be undone.') && act('set_named', { p_named: true })),
     voting && a.mine && !anon && !a.revealed && btn('Hide my name', () => act('set_named', { p_named: false })),
     s.host && anon && !a.mine && !a.approved && !a.reason && btn('Ask to reveal', () => { const why = prompt('Why should this author be revealed?'); return why?.trim() && act('ask_reveal', { p_answer: a.id, p_reason: why }); }),
     a.reason && el('p', { textContent: `Host asks to reveal this author: ${a.reason}` }),
-    a.reason && !s.host && btn(a.agreed ? 'Approved' : 'Approve reveal', () => act('approve_reveal', { p_answer: a.id }), a.agreed));
+    a.reason && !s.host && !s.spectator && btn(a.agreed ? 'Approved' : 'Approve reveal', () => act('approve_reveal', { p_answer: a.id }), a.agreed));
 }
 
 const GAMES = { truth: 'Truth Room', wyr: 'Would You Rather', draw: 'Draw & Guess', chess: 'Chess', taboo: 'Taboo' };
 const USE = { truth: ['capacity', 'perPlayer', 'rounds', 'answer', 'vote'], wyr: ['capacity', 'perPlayer', 'rounds', 'answer'], draw: ['capacity', 'rounds', 'answer'], taboo: ['capacity', 'rounds', 'answer'], chess: ['capacity'] };
-const FIELDS = [['capacity', 'Max players', 2, 16], ['perPlayer', 'Questions each player can submit', 0, 20], ['rounds', 'Built-in rounds', 1, 30], ['answer', 'Answer seconds (0 = no limit)', 0, 300], ['vote', 'Voting seconds (0 = no limit)', 0, 300]];
-const PRESETS = { Defaults: { capacity: 10, rounds: 10, answer: 60, vote: 45, perPlayer: 3, source: 'auto', late: false }, 'Casual Night': { answer: 90, vote: 45, perPlayer: 3, rounds: 8 },
-  'Chaos Night': { answer: 30, vote: 20, perPlayer: 5, rounds: 15, source: 'both' }, 'Deep Talk': { answer: 180, vote: 60, perPlayer: 2, rounds: 5 }, 'Our Questions Only': { perPlayer: 5, source: 'players' } };
+const FIELDS = [['capacity', 'Room capacity', 2, 25], ['perPlayer', 'Questions each player can submit', 0, 20], ['rounds', 'Built-in rounds', 1, 30], ['answer', 'Answer seconds (0 = no limit)', 0, 300], ['vote', 'Voting seconds (0 = no limit)', 0, 300]];
 const SOURCES = [['auto', 'Custom ones, or built-in if none'], ['players', 'Custom only'], ['builtin', 'Built-in only'], ['both', 'Both']];
+let saveTimer = null, shownMode = '';
+const openMenus = new Set();
 function settings(s) {
-  const now = { ...s.settings, ...drafts.set };
-  const put = (k, v) => drafts.set = { ...drafts.set, [k]: v };
-  const save = (extra, password = null) => async () => {
-    const p = { ...s.settings, ...drafts.set, ...extra };
-    for (const [k] of FIELDS) p[k] = Number(p[k]);
+  const now = { ...s.settings, ...drafts.set }, key = 'presets_' + s.mode, saved = store.get(key, {});
+  const keys = s.mode === 'chess' ? ['capacity', 'late'] : [...USE[s.mode], 'source', 'late'];
+  const push = async values => {
+    const p = { ...s.settings, ...values };
+    for (const [k, , min, max] of FIELDS) p[k] = Math.min(max, Math.max(min, Math.round(Number(p[k])) || min));
     await rpc('configure', { p_code: code, p, p_password: null });
-    if (password !== null) await rpc('set_password', { p_code: code, p_password: password, p_show: null });
-    delete drafts.set; delete drafts.pass; poke(); await refresh(true); note('Settings saved');
+    delete drafts.set; poke(); await refresh(true); note('Settings saved');
   };
-  const nums = FIELDS.filter(f => USE[s.mode].includes(f[0])).map(([k, label, min, max]) => { const i = el('input', { id: 'set_' + k, type: 'number', min, max, value: now[k], oninput: () => put(k, i.value) }); return el('label', {}, k === 'answer' && ['draw', 'taboo'].includes(s.mode) ? 'Turn seconds' : label, i); });
-  const source = el('select', { id: 'set_source', onchange: () => put('source', source.value) }, ...opts(SOURCES)); source.value = now.source;
-  const late = el('input', { type: 'checkbox', checked: now.late, onchange: () => put('late', late.checked) });
-  const pass = el('input', { id: 'pass', type: 'password', placeholder: s.locked ? 'New password (one is set)' : 'Password (optional)', ariaLabel: 'Room password', value: drafts.pass ?? '', oninput: () => drafts.pass = pass.value });
-  const share = el('input', { type: 'checkbox', checked: s.shown, disabled: !s.locked, onchange: () => act('set_password', { p_password: null, p_show: share.checked }).catch(fail) });
-  const saved = store.get('presets', {});
-  const d = el('details', { className: 'card', open: opened }, el('summary', { textContent: 'Room settings' }),
-    ...Object.entries(PRESETS).map(([n, v]) => btn(n, save(v), false, 'chip')),
-    ...Object.entries(saved).map(([n, v]) => el('div', { className: 'row' }, btn(n, save(v)), btn('Delete', () => { if (!confirm(`Delete preset “${n}”?`)) return; delete saved[n]; store.set('presets', saved); render(s); }))),
-    ...nums, el('label', {}, 'Question source', source), el('label', {}, late, ' Allow joining after the game starts'), pass, el('label', {}, share, s.locked ? ' Show password to everyone (screen and link)' : ' Show password to everyone (save a password first)'),
-    btn('Save settings', () => save({}, drafts.pass || null)(), false, 'primary'),
-    s.locked && btn('Remove password', save({}, '')),
-    btn('Save these as my preset', () => { const n = prompt('Preset name'); if (n?.trim()) { const p = { ...s.settings, ...drafts.set }; for (const [k] of FIELDS) p[k] = Number(p[k]); store.set('presets', { ...saved, [n.trim()]: p }); render(s); } }));
+  const change = (k, v) => { drafts.set = { ...drafts.set, [k]: v }; note('Saving…'); clearTimeout(saveTimer); saveTimer = setTimeout(() => push(drafts.set).catch(fail), 500); };
+  const row = (label, control, hint) => el('label', { className: 'set' }, el('span', {}, label, hint && el('small', { textContent: hint })), control);
+  const num = ([k, label, min, max]) => row(k === 'answer' && ['draw', 'taboo'].includes(s.mode) ? 'Turn seconds' : label,
+    el('input', { id: 'set_' + k, type: 'number', min, max, value: now[k], oninput: e => drafts.set = { ...drafts.set, [k]: e.target.value }, onchange: e => change(k, e.target.value) }));
+  const toggle = (label, hint, checked, fn) => { const c = el('input', { type: 'checkbox', className: 'switch', checked }); c.onchange = () => fn(c.checked); return row(label, c, hint); };
+  const source = el('select', { id: 'set_source', onchange: () => change('source', source.value) }, ...opts(SOURCES));
+  source.value = now.source;
+  const pw = el('input', { id: 'pass', type: 'password', maxLength: 40, placeholder: s.locked ? 'New password' : 'Set a password', value: drafts.pass ?? '' });
+  const again = el('input', { id: 'pass2', type: 'password', maxLength: 40, placeholder: 'Confirm password', value: drafts.pass2 ?? '', hidden: !drafts.pass });
+  const done = btn('Done', async () => {
+    await rpc('set_password', { p_code: code, p_password: pw.value, p_show: null });
+    delete drafts.pass; delete drafts.pass2; poke(); await refresh(true); note('Password saved');
+  }, false, 'primary');
+  const match = () => { drafts.pass = pw.value; drafts.pass2 = again.value; again.hidden = !pw.value; done.hidden = !pw.value || pw.value !== again.value; };
+  pw.oninput = again.oninput = match;
+  done.hidden = !drafts.pass || drafts.pass !== drafts.pass2;
+  const d = el('details', { className: 'card settings', open: opened }, el('summary', { textContent: 'Room settings' }),
+    el('h4', { textContent: 'People' }), num(FIELDS[0]), el('small', { className: 'hint', textContent: 'Maximum room limit: 25 players.' }),
+    toggle('Team Lock', 'Stops people switching between playing and spectating', s.team_lock, on => act('set_team_lock', { p_on: on }).catch(fail)),
+    toggle('Allow joining after the game starts', 'Lets new people enter a running room', now.late, on => change('late', on)),
+    s.mode !== 'chess' && el('h4', { textContent: 'Rounds and time' }), ...FIELDS.slice(1).filter(f => USE[s.mode].includes(f[0])).map(num),
+    s.mode !== 'chess' && row('Question source', source),
+    el('h4', { textContent: 'Password' }), pw, again,
+    el('div', { className: 'row' }, done, s.locked && btn('Remove Password', () => act('set_password', { p_password: '', p_show: null }))),
+    s.locked && el('small', { className: 'hint', textContent: 'To change the password, enter a new password and click Done. To remove the password, click Remove Password.' }),
+    s.locked && toggle('Show password to everyone', null, s.shown, on => act('set_password', { p_password: null, p_show: on }).catch(fail)),
+    el('h4', { textContent: 'Your presets for this game' }),
+    ...Object.entries(saved).map(([n, v]) => el('div', { className: 'row' }, btn(n, () => push(v)), btn('Delete', () => { delete saved[n]; store.set(key, saved); render(s); }))),
+    btn('Save current settings as preset', () => {
+      const n = prompt('Preset name');
+      if (!n?.trim()) return;
+      store.set(key, { ...saved, [n.trim()]: Object.fromEntries(keys.map(k => [k, now[k]])) }); render(s);
+    }));
   d.ontoggle = () => opened = d.open;
-  if (s.mode === 'chess') d.classList.add('chess');
   return d;
 }
 
 function render(s) {
-  const fresh = s.phase !== phase;
+  const fresh = s.phase !== phase || s.mode !== shownMode;
+  if (fresh) { phase = s.phase; shownMode = s.mode; drafts = {}; named = false; editing = null; }
   document.body.dataset.game = s.mode;
-  if (fresh) { phase = s.phase; drafts = {}; named = false; editing = null; }
   const active = document.activeElement, id = active?.id, caret = active?.selectionStart;
   const answers = s.answers ?? [], wyr = s.mode === 'wyr', set = s.settings, myq = s.myq ?? [], chessMode = s.mode === 'chess', wordMode = s.mode === 'draw' || s.mode === 'taboo';
-  const out = [el('h2', { textContent: `${ICONS[s.mode]} ${GAMES[s.mode]} · ${s.code}` }), btn('Copy invite link', copy)];
-  if (s.locked) out.splice(1, 0, el('p', { textContent: 'Password: ' + (s.password ?? 'hidden') }));
-  if (s.paused && !s.host && !chessMode) out.push(el('p', { className: 'banner', textContent: 'Paused: waiting for the host to reconnect.' }));
+  const watching = !!s.spectator, lobby = s.phase === 'lobby', out = [];
+  $('head').replaceChildren(el('div', { className: 'card head' }, el('h2', { textContent: `${ICONS[s.mode]} ${GAMES[s.mode]} · ${s.code}` }),
+    el('p', { textContent: (watching ? 'You are spectating' : 'You are playing') + (s.locked ? ` · Password: ${s.password ?? 'hidden'}` : '') }), btn('Copy invite link', copy)));
+  if (!s.team_lock || s.host) out.push(btn(s.queued ? `Queued to ${watching ? 'play' : 'spectate'} after this ${chessMode ? 'match' : 'round'} · tap to cancel` : watching ? 'Tap to Play' : 'Tap to Join Spectator',
+    () => act('switch_role'), false, s.queued ? 'queued' : watching ? 'primary' : ''));
+  else out.push(el('p', { className: 'banner', textContent: 'Team Lock is on. Only the host can move people.' }));
   if (s.poll) out.push(box(`${s.poll.starter} started a vote for ${s.poll.name} to become host`, el('p', { textContent: `Approve ${s.poll.yes} · Reject ${s.poll.no}${s.poll.voted ? ' · you voted' : ''}` }),
-    el('div', { className: 'row' }, btn('Approve', () => act('host_vote', { p_yes: true })), btn('Reject', () => act('host_vote', { p_yes: false })))));
+    !watching && el('div', { className: 'row' }, btn('Approve', () => act('host_vote', { p_yes: true })), btn('Reject', () => act('host_vote', { p_yes: false })))));
   if (s.question && s.phase !== 'final') out.push(el('small', { textContent: `${wordMode ? 'Word' : 'Question'} ${s.total - s.remaining} of ${s.total}` }), el('h3', { className: 'question', textContent: s.question.body }));
-  if (s.phase === 'lobby') {
-    if (!chessMode && !wordMode && ((set.source !== 'builtin' && set.perPlayer > 0) || myq.length)) {
-      const taboo = s.mode === 'taboo', q = field('q', wyr ? 'Your question: option A' : wordMode ? 'Add your own word' : 'Write your own question', 200), o = (wyr || taboo) && field('o', taboo ? 'Banned words, comma separated' : 'Option B', 200);
+  if (lobby) {
+    if (!watching && !chessMode && !wordMode && ((set.source !== 'builtin' && set.perPlayer > 0) || myq.length)) {
+      const q = field('q', wyr ? 'Your question: option A' : 'Write your own question', 200), o = wyr && field('o', 'Option B', 200);
       const reset = () => { editing = null; delete drafts.q; delete drafts.o; };
-      const rows = myq.map(m => el('div', { className: 'row' }, el('span', { textContent: wyr ? `${m.a} / ${m.b}` : m.a ? `${m.body} (${m.a})` : m.body }),
-        btn('Edit', () => { editing = m.id; drafts.q = wyr ? m.a : m.body; drafts.o = (s.mode === 'taboo' ? m.a : m.b) ?? ''; render(s); $('q').focus(); }),
-        btn('Delete', async () => { if (!confirm('Delete this question?')) return; if (editing === m.id) reset(); await act('delete_question', { p_id: m.id }); })));
+      const rows = myq.map(m => el('div', { className: 'row' }, el('span', { textContent: wyr ? `${m.a} / ${m.b}` : m.body }),
+        btn('Edit', () => { editing = m.id; drafts.q = wyr ? m.a : m.body; drafts.o = m.b ?? ''; render(s); }),
+        btn('Delete', () => { if (!confirm('Delete this question?')) return; if (editing === m.id) reset(); return act('delete_question', { p_id: m.id }); })));
       const submit = async () => {
         const was = editing;
-        await rpc(was ? 'edit_question' : 'add_question', { p_code: code, ...(was && { p_id: was }), p_body: wyr ? 'Would you rather…' : q.value, p_a: wyr ? q.value : o ? o.value : null, p_b: wyr ? o.value : null });
-        reset(); poke(); await refresh(true); note(was ? 'Question updated' : 'Question added');
+        await rpc(was ? 'edit_question' : 'add_question', { p_code: code, ...(was && { p_id: was }), p_body: wyr ? 'Would you rather…' : q.value, p_a: wyr ? q.value : null, p_b: wyr ? o.value : null });
+        reset(); poke(); await refresh(true);
       };
-      out.push(box(`Your questions ${myq.length}/${set.perPlayer} · ${s.pool} in the pool`, ...rows, q, o,
-        btn(editing ? 'Save question' : 'Add question', submit, !editing && myq.length >= set.perPlayer, 'primary'),
-        editing && btn('Cancel edit', () => { reset(); render(s); })));
+      out.push(box(`Your questions ${myq.length}/${set.perPlayer}`, ...rows, q, o, btn(editing ? 'Save question' : 'Add question', submit, !editing && myq.length >= set.perPlayer, 'primary'), editing && btn('Cancel edit', () => { reset(); render(s); })));
     }
     if (s.host) {
       const m = el('select', { id: 'mode', onchange: () => act('set_mode', { p_mode: m.value }).catch(fail) }, ...opts(Object.entries(GAMES)));
-      m.value = s.mode; out.push(el('label', {}, 'Game', m));
+      m.value = s.mode;
+      out.push(box('Game', m), settings(s));
+    } else {
+      out.push(el('p', { textContent: `Up to ${set.capacity} people. Waiting for the host to start.` }));
+      if (!watching) out.push(btn(s.players.find(p => p.me)?.ready ? 'Not ready' : 'I’m ready', () => act('toggle_ready'), false, 'primary'));
     }
-    if (s.host) out.push(settings(s));
-    else out.push(el('p', { textContent: chessMode ? 'Tap ready to play. Others can watch.' : wordMode ? `${set.answer || 'No limit'}s turns · up to ${set.capacity} players` : `${set.answer || 'No limit'}s to answer · up to ${set.capacity} players · ${set.perPlayer} questions each` }),
-      btn(s.players.find(p => p.me).ready ? 'Not ready' : 'I’m ready', () => act('toggle_ready'), false, 'primary'));
   }
   if (s.phase === 'answer' && !wordMode) {
-    if (wyr) for (const k of ['a', 'b']) out.push(btn(s.question[k], () => act('submit', { p_body: k, p_named: false }), false, 'choice'));
+    if (watching) out.push(el('p', { textContent: 'You are watching this round.' }));
+    else if (wyr) for (const k of ['a', 'b']) out.push(btn(s.question[k], () => act('submit', { p_body: k, p_named: false }), false, 'choice'));
     else {
       const t = field('answer', 'Your answer', 300, 'textarea');
       const c = el('input', { type: 'checkbox', checked: named, onchange: () => named = c.checked });
       out.push(t, el('label', {}, c, ' Show my name (only named answers earn points)'), btn('Submit answer', () => act('submit', { p_body: t.value, p_named: named }), false, 'primary'));
     }
-    if (s.sent) out.push(el('p', { textContent: '✓ Saved. You can change it until answers close.' }));
+    if (s.sent && !watching) out.push(el('p', { textContent: '✓ Saved. You can change it until answers close.' }));
   }
   if (s.phase === 'vote') for (const a of answers) out.push(card(a, s));
   if (s.phase === 'results' && !wordMode) {
@@ -209,37 +230,61 @@ function render(s) {
       out.push(el('div', { className: 'card' }, el('p', { textContent: `${s.question[k]}: ${n} (${pct}%)` }), el('div', { className: 'bar' }, el('i', { style: `width:${pct}%` }))));
     } else for (const a of [...answers].sort((x, y) => y.votes - x.votes)) out.push(card(a, s));
   }
-  if (s.phase === 'final') out.push(el('h2', { className: 'question', textContent: wyr ? 'Game over. Thanks for playing!' : 'Final leaderboard' }));
-  if (chessMode) out.push(...chessView(s));
   if (wordMode) out.push(...wordView(s));
+  if (chessMode) out.push(...chessView(s));
+  if (s.phase === 'final') out.push(el('h2', { className: 'question', textContent: wyr ? 'Game over. Thanks for playing!' : 'Final leaderboard' }));
+
   const ranked = !wyr && s.mode !== 'taboo' && ['results', 'final'].includes(s.phase);
   const people = ranked ? [...s.players].sort((a, b) => b.score - a.score) : s.players;
-  const need = Math.ceil((people.length - 1) / 2);
-  out.push(el('ul', { className: s.phase === 'final' && !wyr ? 'winner' : '' }, ...people.map(p => el('li', { className: p.online ? 'on' : '' },
-    el('span', { textContent: `${ranked ? '#' + (1 + people.filter(q => q.score > p.score).length) + ' ' : ''}${p.name}${p.host ? ' (host)' : ''}${p.me ? ' (you)' : ''}${wyr || chessMode || s.mode === 'taboo' ? '' : ' · ' + p.score}${s.phase === 'lobby' && p.ready ? ' · ready' : ''}${s.phase === 'answer' && p.done ? ' · answered' : ''}${p.online ? '' : ' · offline'}` }),
-    !p.host && !s.poll && btn('Propose host', () => act('host_poll', { p_target: p.id })),
-    s.host && !p.me && btn('Kick', () => confirm(`Kick ${p.name}?`) && act('moderate', { p_pid: p.id, p_action: 'kick' })),
-    s.host && !p.me && btn('Ban', () => { const why = prompt(`Reason for banning ${p.name}?`); return why?.trim() && act('moderate', { p_pid: p.id, p_action: 'ban', p_reason: why }); }),
-    !s.host && !p.me && !p.host && btn(`Vote kick ${p.kicks}/${need}`, () => confirm(`Vote to kick ${p.name}?`) && act('vote_kick', { p_pid: p.id }))))));
+  const need = Math.ceil((people.length - 1) / 2), queued = s.queuedIds ?? [];
+  const person = (p, spec) => {
+    const tags = [p.host && 'host', p.me && 'you', !spec && lobby && p.ready && 'ready', !spec && s.phase === 'answer' && p.done && 'answered', queued.includes(p.id) && 'queued', !p.online && 'offline'].filter(Boolean);
+    const actions = [
+      !p.host && !s.poll && btn('Propose as host', () => act('host_poll', { p_target: p.id })),
+      s.host && btn(spec ? 'Move to game' : 'Move to spectators', () => act('move_member', { p_pid: p.id })),
+      s.host && !p.me && btn('Kick', () => confirm(`Kick ${p.name}?`) && act('moderate', { p_pid: p.id, p_action: 'kick' })),
+      s.host && !p.me && btn('Ban', () => { const why = prompt(`Reason for banning ${p.name}?`); return why?.trim() && act('moderate', { p_pid: p.id, p_action: 'ban', p_reason: why }); }),
+      !s.host && !watching && !spec && !p.me && !p.host && btn(`Vote kick ${p.kicks}/${need}`, () => confirm(`Vote to kick ${p.name}?`) && act('vote_kick', { p_pid: p.id }))].filter(Boolean);
+    const menu = actions.length > 0 && el('details', { className: 'menu', open: openMenus.has(p.id) }, el('summary', { textContent: '⋯', ariaLabel: 'Actions for ' + p.name }), ...actions);
+    if (menu) menu.ontoggle = () => menu.open ? openMenus.add(p.id) : openMenus.delete(p.id);
+    const score = spec || wyr || chessMode || s.mode === 'taboo' ? '' : ` · ${p.score}`;
+    return el('li', { className: p.online ? 'on' : '' }, el('span', { textContent: `${ranked && !spec ? '#' + (1 + people.filter(q => q.score > p.score).length) + ' ' : ''}${p.name}${score}` }),
+      ...tags.map(t => el('em', { textContent: t })), menu);
+  };
+  out.push(box(`Players (${people.length})`, el('ul', { className: s.phase === 'final' && ranked ? 'winner' : '' }, ...people.map(p => person(p, false)))),
+    box(`Spectators (${(s.spectators ?? []).length})`, el('ul', {}, ...(s.spectators ?? []).map(p => person(p, true)))));
   for (const b of s.banned ?? []) out.push(btn(`Unban ${b.name} (${b.reason})`, () => act('moderate', { p_pid: b.id, p_action: 'unban' })));
-  if (s.host) {
+
+  if (s.host && lobby) {
+    const total = people.length, ready = people.filter(p => p.ready || p.host).length;
+    out.push(el('p', { textContent: `${ready} of ${total} players ready` }));
+    if (!chessMode) out.push(btn('Start game', () => act('advance', { p_from: 'lobby' }), false, 'primary'));
+    if (total >= 2 && ready < total && ready >= Math.ceil(total * .7)) out.push(btn('Force start', async () => {
+      await act('force_start');
+      if (!chessMode) return act('advance', { p_from: 'lobby' });
+      const [p_secs, p_inc] = (drafts.tc ?? '600|0').split('|').map(Number);
+      return act('chess_start', { p_secs, p_inc });
+    }));
+  } else if (s.host) {
     if (s.phase === 'final') out.push(btn('Play again (back to lobby)', () => act('to_lobby'), false, 'primary'));
     else {
-      if (!chessMode && !({ answer: set.answer, vote: set.vote, results: 1 })[s.phase]) out.push(btn({ lobby: 'Start game', answer: wordMode ? 'End turn' : 'Close answers', vote: 'Close voting', results: s.remaining ? (wordMode ? 'Next turn' : 'Next question') : 'Show final leaderboard' }[s.phase], () => act('advance', { p_from: s.phase }), false, 'primary'));
-      if (s.phase !== 'lobby' && (chessMode || !set.answer)) out.push(btn('End game', () => confirm('End this game and reset scores?') && act('to_lobby')));
+      if (!chessMode && !({ answer: set.answer, vote: set.vote, results: 1 })[s.phase]) out.push(btn({ answer: 'Close answers', vote: 'Close voting' }[s.phase] ?? 'Next', () => act('advance', { p_from: s.phase }), false, 'primary'));
+      out.push(btn('End game', () => confirm('End this game and go back to the lobby?') && act('to_lobby'), false, 'danger'));
     }
-  } else if (['lobby', 'results', 'final'].includes(s.phase)) out.push(el('p', { textContent: 'Waiting for the host…' }));
-  out.push(btn(s.host ? 'End room' : 'Leave room', async () => {
+  }
+  if (!s.host || lobby) out.push(btn(s.host ? 'End room' : 'Leave room', async () => {
     if (!confirm(s.host ? 'End the room for everyone?' : 'Leave this room?')) return;
     await rpc('leave_room', { p_code: code }); poke(); await home();
-  }));
+  }, false, 'danger'));
   show(out, fresh);
   if (id) { const f = $(id); f?.focus(); if (caret != null) try { f.setSelectionRange(caret, caret); } catch {} }
-  if (fresh && s.phase === 'final') recordFinal(s);
-  if (fresh && s.phase === 'final') for (let i = 0; i < 45; i++) {
-    const c = el('i', { className: 'confetti' });
-    c.style.cssText = `left:${Math.random() * 100}%;animation-delay:${Math.random()}s;background:hsl(${Math.random() * 360} 70% 60%)`;
-    document.body.append(c); setTimeout(() => c.remove(), 4500);
+  if (fresh && s.phase === 'final') {
+    recordFinal(s);
+    for (let i = 0; i < 45; i++) {
+      const c = el('i', { className: 'confetti' });
+      c.style.cssText = `left:${Math.random() * 100}%;animation-delay:${Math.random()}s;background:hsl(${Math.random() * 360} 70% 60%)`;
+      document.body.append(c); setTimeout(() => c.remove(), 4500);
+    }
   }
 }
 
