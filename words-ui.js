@@ -65,7 +65,7 @@ function wordView(s) {
   const g = s.game, draw = s.mode === 'draw', roster = s.roster ?? [], out = [];
   const inGame = g && s.phase !== 'lobby' && s.phase !== 'final';
   if (inGame && g.turn !== turn) { turn = g.turn; strokes = []; stroke = null; paint(); }
-  canDraw = draw && s.phase === 'answer' && !!g?.mine;
+  canDraw = draw && s.phase === 'answer' && !!g?.mine && !s.choosing;
   if (!canDraw) stroke = null;
   pad.hidden = !draw || !inGame; tools.hidden = !canDraw; if (!canDraw) document.getElementById('picker').hidden = true;
   const teams = () => [0, 1].map(n => el('p', { textContent: `Team ${'AB'[n]}: ${roster.filter(r => r[1] === n).map(r => r[0]).join(', ') || 'nobody yet'}` }));
@@ -99,11 +99,12 @@ function wordView(s) {
   };
   if (s.phase === 'answer') {
     const myTeamPlays = s.myTeam === g.side;
+    if (s.options) out.push(el('p', { textContent: 'Pick a word to draw (12 seconds)' }), ...s.options.map(o => btn(o.body, () => act('pick_word', { p_id: o.id }), false, 'primary')));
     out.push(el('p', { textContent: g.mine ? (draw ? 'Your turn to draw!' : 'You give the clues.') : `${g.perf ?? 'Nobody'} is ${draw ? 'drawing' : 'giving clues'}` }));
     if (!draw && s.question.a) out.push(el('p', { className: 'banner', textContent: 'Banned words: ' + s.question.a }));
     const skip = () => act('taboo_act', { p_action: 'skip', p_q: g.card });
     if (!draw && g.mine) out.push(entry('Type a clue', 'clue', 'Send'), btn('Skip card', skip));
-    if (!s.spectator && !g.mine && !g.got && (draw || myTeamPlays)) out.push(entry('Your guess', 'guess', 'Guess'));
+    if (!s.choosing && !s.spectator && !g.mine && !g.got && (draw || myTeamPlays)) out.push(entry('Your guess', 'guess', 'Guess'));
     if (!draw && !s.spectator && !myTeamPlays) out.push(btn('Buzz! They broke a rule', () => act('taboo_act', { p_action: 'buzz', p_q: g.card }), false, 'primary'));
     if (g.got) out.push(el('p', { className: 'tag', textContent: 'You got it!' }));
   }
@@ -114,17 +115,19 @@ function wordView(s) {
 const byId = id => document.getElementById(id);
 const toHex = (h, s, v) => '#' + [5, 3, 1].map(n => { const k = (n + h / 60) % 6; return Math.round(255 * (v - v * s * Math.max(0, Math.min(k, 4 - k, 1)))).toString(16).padStart(2, '0'); }).join('');
 let sat = 1, val = 1, draft = '#ff0000';
-function setColor(c) { color = c; erasing = false; byId('erase').className = ''; byId('palette').style.borderColor = c; }
+function setColor(c) { color = c; if (erasing) setTool('pencil'); byId('palette').style.borderColor = c; }
 for (const c of ['#111111', '#ffffff', '#808080', '#e03131', '#f76707', '#ffd43b', '#2f9e44', '#12b886', '#1c7ed6', '#4c3bcf', '#ae3ec9', '#f783ac', '#8b5a2b', '#ffcc99']) {
   const b = Object.assign(document.createElement('button'), { type: 'button', className: 'swatch', ariaLabel: 'Colour ' + c, onclick: () => setColor(c) });
   b.style.background = c; byId('colours').append(b);
 }
-function showDraft(c) { draft = c; byId('hex').value = c; byId('preview').style.background = c; }
+function showDraft(c) { draft = c; byId('hex').value = c; byId('preview').style.background = c; square(); }
 function square() {
   const g = byId('sv').getContext('2d');
   for (const [x1, y1, a, b] of [[200, 0, '#fff', toHex(Number(byId('hue').value), 1, 1)], [0, 140, '#0000', '#000']]) {
     const grad = g.createLinearGradient(0, 0, x1, y1); grad.addColorStop(0, a); grad.addColorStop(1, b); g.fillStyle = grad; g.fillRect(0, 0, 200, 140);
   }
+  g.beginPath(); g.arc(sat * 200, (1 - val) * 140, 7, 0, 7);
+  g.lineWidth = 4; g.strokeStyle = '#000'; g.stroke(); g.lineWidth = 2; g.strokeStyle = '#fff'; g.stroke();
 }
 byId('hue').oninput = () => { square(); showDraft(toHex(Number(byId('hue').value), sat, val)); };
 byId('sv').onpointerdown = byId('sv').onpointermove = e => {
@@ -139,3 +142,20 @@ byId('pick').onclick = () => { setColor(draft); byId('picker').hidden = true; };
 byId('shut').onclick = () => byId('picker').hidden = true;
 byId('bucket').onclick = e => { filling = !filling; e.target.className = filling ? 'primary' : ''; };
 byId('redo').onclick = () => { if (redo.length) { strokes.push(redo.pop()); paint(); sendAll(); } };
+
+// one tool at a time, and a picker marker that follows the colour
+function setTool(name) {
+  erasing = name === 'eraser'; filling = name === 'bucket';
+  for (const [id, tool] of [['pencil', 'pencil'], ['erase', 'eraser'], ['bucket', 'bucket']]) byId(id).className = tool === name ? 'primary' : '';
+}
+function syncPicker(c) {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16) / 255), v = Math.max(r, g, b), d = v - Math.min(r, g, b);
+  const h = !d ? 0 : v === r ? ((g - b) / d + 6) % 6 : v === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  byId('hue').value = h * 60; sat = v ? d / v : 0; val = v; showDraft(c);
+}
+byId('pencil').onclick = () => setTool('pencil');
+byId('erase').onclick = () => setTool('eraser');
+byId('bucket').onclick = () => setTool('bucket');
+byId('hex').onchange = () => syncPicker(/^#[0-9a-f]{6}$/i.test(byId('hex').value) ? byId('hex').value.toLowerCase() : draft);
+byId('palette').onclick = () => { byId('picker').hidden = !byId('picker').hidden; syncPicker(draft); };
+setTool('pencil');

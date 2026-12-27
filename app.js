@@ -6,8 +6,8 @@ const prefs = store.get('prefs', { theme: '', accent: '#c25a28', size: '16', cal
 let code = '', phase = '', last = '', lastChat = '', drafts = {}, named = false, opened = false, seq = 0, channel = null, ends = 0, span = 0, fired = false, editing = null, query = '', invitePass = '';
 
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids.filter(k => k || k === 0)); return n; };
-const note = t => { msg.textContent = t; };
-const fail = e => note(e.message);
+const note = (t, kind = 'ok') => { msg.textContent = t; if (t) toast(t, kind); };
+const fail = e => note(e.message, 'bad');
 const box = (title, ...kids) => el('div', { className: 'card' }, el('h3', { textContent: title }), ...kids);
 const opts = list => list.map(([value, textContent]) => el('option', { value, textContent }));
 function btn(text, fn, off, cls = '') {
@@ -43,7 +43,7 @@ function preferences() {
 }
 
 async function home(prefill = '') {
-  delete document.body.dataset.game; $('head').replaceChildren(); shownMode = ''; openMenus.clear(); unlisten(); code = phase = last = lastChat = ''; drafts = {}; ends = 0; chat.hidden = true; log.replaceChildren(); hidePad(); $('idle').hidden = true;
+  delete document.body.dataset.game; $('head').replaceChildren(); shownMode = ''; openMenus.clear(); unlisten(); code = phase = last = lastChat = ''; drafts = {}; ends = 0; chat.hidden = true; log.replaceChildren(); resetSocial(); hidePad(); $('idle').hidden = true;
   query = prefill ? '?room=' + prefill + (invitePass ? '&password=' + encodeURIComponent(invitePass) : '') : '';
   history.replaceState(null, '', query || location.pathname);
   const name = el('input', { placeholder: 'Your display name', maxLength: 24, ariaLabel: 'Your display name', value: store.get('name', '') });
@@ -70,12 +70,13 @@ async function refresh(force) {
   const { data: s, error } = await db.rpc('get_state', { p_code: asked });
   if (mine !== seq || asked !== code) return;
   if (error) {
-    if (error.message !== 'Room not available') return note('Reconnecting…');
+    if (error.message !== 'Room not available') return msg.textContent === 'Reconnecting…' ? undefined : note('Reconnecting…', 'bad');
     if (phase) note('You are no longer in that room.');
     return home(asked);
   }
   if (msg.textContent === 'Reconnecting…') note('');
-  const { chat: lines, left, elapsed, closes, ...game } = s;
+  const { chat: lines, left, elapsed, closes, motions, ...game } = s;
+  announce(s); showVotes(motions ?? []);
   $('idle').hidden = closes == null;
   if (closes != null) $('idleText').textContent = `Room closes in ${Math.floor(closes / 60)}:${String(closes % 60).padStart(2, '0')} because nobody is playing`;
   turnStart = Date.now() - (elapsed ?? 0);
@@ -98,7 +99,7 @@ setInterval(() => {
 }, 200);
 
 function renderChat(lines) {
-  chat.hidden = false;
+  chat.hidden = false; $('fab').hidden = false; peek(lines);
   const key = JSON.stringify(lines);
   if (key === lastChat) return;
   lastChat = key;
@@ -138,7 +139,7 @@ function settings(s) {
     await rpc('configure', { p_code: code, p, p_password: null });
     delete drafts.set; poke(); await refresh(true); note('Settings saved');
   };
-  const change = (k, v) => { drafts.set = { ...drafts.set, [k]: v }; note('Saving…'); clearTimeout(saveTimer); saveTimer = setTimeout(() => push(drafts.set).catch(fail), 500); };
+  const change = (k, v) => { drafts.set = { ...drafts.set, [k]: v }; clearTimeout(saveTimer); saveTimer = setTimeout(() => push(drafts.set).catch(fail), 500); };
   const row = (label, control, hint) => el('label', { className: 'set' }, el('span', {}, label, hint && el('small', { textContent: hint })), control);
   const num = ([k, label, min, max]) => row(k === 'answer' && ['draw', 'taboo'].includes(s.mode) ? 'Turn seconds' : label,
     el('input', { id: 'set_' + k, type: 'number', min, max, value: now[k], oninput: e => drafts.set = { ...drafts.set, [k]: e.target.value }, onchange: e => change(k, e.target.value) }));
@@ -187,8 +188,6 @@ function render(s) {
   if (!s.team_lock || s.host) out.push(btn(s.queued ? `Queued to ${watching ? 'play' : 'spectate'} after this ${chessMode ? 'match' : 'round'} · tap to cancel` : watching ? 'Tap to Play' : 'Tap to Join Spectator',
     () => act('switch_role'), false, s.queued ? 'queued' : watching ? 'primary' : ''));
   else out.push(el('p', { className: 'banner', textContent: 'Team Lock is on. Only the host can move people.' }));
-  if (s.poll) out.push(box(`${s.poll.starter} started a vote for ${s.poll.name} to become host`, el('p', { textContent: `Approve ${s.poll.yes} · Reject ${s.poll.no}${s.poll.voted ? ' · you voted' : ''}` }),
-    !watching && el('div', { className: 'row' }, btn('Approve', () => act('host_vote', { p_yes: true })), btn('Reject', () => act('host_vote', { p_yes: false })))));
   if (s.question && s.phase !== 'final') out.push(el('small', { textContent: `${wordMode ? 'Word' : 'Question'} ${s.total - s.remaining} of ${s.total}` }), el('h3', { className: 'question', textContent: s.question.body }));
   if (lobby) {
     if (!watching && !chessMode && !wordMode && ((set.source !== 'builtin' && set.perPlayer > 0) || myq.length)) {
@@ -236,15 +235,15 @@ function render(s) {
 
   const ranked = !wyr && s.mode !== 'taboo' && ['results', 'final'].includes(s.phase);
   const people = ranked ? [...s.players].sort((a, b) => b.score - a.score) : s.players;
-  const need = Math.ceil((people.length - 1) / 2), queued = s.queuedIds ?? [];
+  const queued = s.queuedIds ?? [];
   const person = (p, spec) => {
     const tags = [p.host && 'host', p.me && 'you', !spec && lobby && p.ready && 'ready', !spec && s.phase === 'answer' && p.done && 'answered', queued.includes(p.id) && 'queued', !p.online && 'offline'].filter(Boolean);
     const actions = [
-      !p.host && !s.poll && btn('Propose as host', () => act('host_poll', { p_target: p.id })),
+      !p.host && !watching && btn('Propose as host', () => act('start_vote', { p_kind: 'host', p_target: p.id })),
       s.host && btn(spec ? 'Move to game' : 'Move to spectators', () => act('move_member', { p_pid: p.id })),
       s.host && !p.me && btn('Kick', () => confirm(`Kick ${p.name}?`) && act('moderate', { p_pid: p.id, p_action: 'kick' })),
       s.host && !p.me && btn('Ban', () => { const why = prompt(`Reason for banning ${p.name}?`); return why?.trim() && act('moderate', { p_pid: p.id, p_action: 'ban', p_reason: why }); }),
-      !s.host && !watching && !spec && !p.me && !p.host && btn(`Vote kick ${p.kicks}/${need}`, () => confirm(`Vote to kick ${p.name}?`) && act('vote_kick', { p_pid: p.id }))].filter(Boolean);
+      !s.host && !watching && !spec && !p.me && !p.host && btn('Vote Kick', () => act('start_vote', { p_kind: 'kick', p_target: p.id }))].filter(Boolean);
     const menu = actions.length > 0 && el('details', { className: 'menu', open: openMenus.has(p.id) }, el('summary', { textContent: '⋯', ariaLabel: 'Actions for ' + p.name }), ...actions);
     if (menu) menu.ontoggle = () => menu.open ? openMenus.add(p.id) : openMenus.delete(p.id);
     const score = spec || wyr || chessMode || s.mode === 'taboo' ? '' : ` · ${p.score}`;
