@@ -33,7 +33,7 @@ function announce(s) {
   if (s.game?.turn && s.game.turn !== turnSeen) {
     turnSeen = s.game.turn;
     const verb = s.mode === 'draw' ? 'draw' : 'give clues';
-    toast(s.game.mine ? `Your turn to ${verb}` : `${s.game.perf ?? 'Someone'}’s turn to ${verb}${s.mode === 'taboo' ? ` · Team ${['Red', 'Blue'][s.game.side]} guesses` : ''}`, 'turn');
+    toast(s.game.mine ? `Your turn to ${verb}` : `${s.game.perf ?? 'Someone'}’s turn to ${verb}${s.mode === 'taboo' && s.game.side != null ? ` · Team ${['Red', 'Blue'][s.game.side]} guesses` : ''}`, 'turn');
   }
   const setup = JSON.stringify([s.mode, s.settings, s.team_lock, s.locked]), stage = s.phase === 'lobby' ? 'lobby' : s.phase === 'final' ? 'final' : 'playing';
   if (lastSetup !== null && setup !== lastSetup && !s.host) toast('The host changed the room settings', 'room');

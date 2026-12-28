@@ -235,7 +235,7 @@ function render(s) {
   if (chessMode) out.push(...chessView(s));
   if (s.phase === 'final') out.push(el('h2', { className: 'question', textContent: wyr ? 'Game over. Thanks for playing!' : 'Final leaderboard' }));
 
-  const ranked = !wyr && s.mode !== 'taboo' && ['results', 'final'].includes(s.phase);
+  const ranked = !wyr && (s.mode !== 'taboo' || set.ffa) && ['results', 'final'].includes(s.phase);
   const people = ranked ? [...s.players].sort((a, b) => b.score - a.score) : s.players;
   const queued = s.queuedIds ?? [];
   const person = (p, spec) => {
@@ -246,7 +246,7 @@ function render(s) {
       s.host && !p.me && btn('Kick', async () => await ask(`Kick ${p.name}?`) && act('moderate', { p_pid: p.id, p_action: 'kick' })),
       s.host && !p.me && btn('Ban', async () => { const why = await askText(`Reason for banning ${p.name}?`); return why?.trim() && act('moderate', { p_pid: p.id, p_action: 'ban', p_reason: why }); }),
       !s.host && !watching && !spec && !p.me && !p.host && btn('Vote Kick', () => act('start_vote', { p_kind: 'kick', p_target: p.id }))].filter(Boolean);
-    const score = spec || wyr || chessMode || s.mode === 'taboo' ? '' : ` · ${p.score}`;
+    const score = spec || wyr || chessMode || (s.mode === 'taboo' && !set.ffa) ? '' : ` · ${p.score}`;
     return el('li', { className: p.online ? 'on' : '' }, el(actions.length ? 'button' : 'span', { className: 'name', onclick: actions.length ? () => openActions(p.name, actions) : null, textContent: `${ranked && !spec ? '#' + (1 + people.filter(q => q.score > p.score).length) + ' ' : ''}${p.name}${score}` }),
       ...tags.map(t => el('em', { textContent: t })));
   };

@@ -9,7 +9,7 @@ function recordFinal(s) {
   const me = s.players.find(p => p.me);
   if (!me) return;
   if (s.mode === 'wyr') return record(s, false, 'Played');
-  if (s.mode === 'taboo') {
+  if (s.mode === 'taboo' && !s.settings.ffa) {
     const score = s.game?.scores;
     if (!score || s.myTeam == null) return record(s, false, 'Played');
     const won = score[s.myTeam] > score[1 - s.myTeam];

@@ -45,7 +45,7 @@ function chessView(s) {
     : why ? `${winner(who)} wins ${why === 'time' ? 'on time' : 'by resignation'}` : '';
   const mine = !over && c.you === side;
   clock = c.timed ? { w: c.wms, b: c.bms, turn: over ? null : side } : null;
-  const send = (from, to, promo = '') => { picked = promoting = null; return act('chess_move', { p_move: from + to + promo, p_ply: c.moves.length }).catch(fail); };
+  const send = (from, to, promo = '') => { picked = promoting = null; return sendMove(from + to + promo, c.moves.length).catch(fail); };
   if (over && c.you && !broken) {
     const winner = game.isCheckmate() ? (side === 'w' ? 'b' : 'w') : why ? (who === 'w' ? 'b' : 'w') : null;
     record(s, winner === c.you, winner ? (winner === c.you ? 'Won' : 'Lost') : 'Draw');
@@ -133,4 +133,13 @@ function analyse(fen, done) {
   };
   engine.postMessage('position fen ' + fen);
   engine.postMessage('go depth 14');
+}
+// moves go through the server referee, which rejects anything illegal
+async function sendMove(move, ply) {
+  const { error } = await db.functions.invoke('chess-move', { body: { code, move, ply } });
+  if (error) {
+    const body = await error.context?.json?.().catch(() => null);
+    throw new Error(body?.error ?? 'The chess referee did not answer. Check that the chess-move function is deployed.');
+  }
+  poke(); await refresh(true);
 }

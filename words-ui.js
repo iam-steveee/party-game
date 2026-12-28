@@ -77,16 +77,21 @@ function wordView(s) {
         btn('Add words', async () => { if (!words.value.trim()) return note('Type some words first'); const n = await rpc('add_words', { p_code: code, p_list: words.value }); delete drafts.words; poke(); await refresh(true); note(`${n} words added`); }),
         s.pool > 0 && btn('Clear word pack', async () => await ask('Remove all custom words?') && act('add_words', { p_list: '' }))));
     }
-    if (!draw) out.push(el('p', { textContent: 'Pick a team (at least 2 in each). Anyone who doesn’t pick is placed automatically.' }), ...teams(),
+    if (!draw && !s.settings.ffa) out.push(el('p', { textContent: 'Pick a team (at least 2 in each). Anyone who doesn’t pick is placed automatically.' }), ...teams(),
       !s.spectator && el('div', { className: 'row' }, ...[0, 1].map(n => btn('Join Team ' + ['Red', 'Blue'][n], () => act('set_team', { p_team: n }), s.myTeam === n))));
     if (!draw && s.host) {
+      const format = el('select', { id: 'format', onchange: () => act('set_ffa', { p_on: format.value === 'ffa' }).catch(fail) }, ...opts([['team', 'Team Red vs Team Blue'], ['ffa', 'Free-for-All (4 or more)']]));
+      format.value = s.settings.ffa ? 'ffa' : 'team';
+      out.push(el('label', {}, 'Format', format));
+    }
+    if (!draw && s.host) {
       const quick = el('input', { type: 'checkbox', checked: !!s.settings.quick, onchange: () => act('set_quick', { p_on: quick.checked }).catch(fail) });
-      out.push(el('label', {}, quick, ' Quick Six: each turn ends after 6 cards'));
+      out.push(el('label', {}, quick, ' Quick Six: 6 cards a turn worth 1 to 6, no banned words'));
     }
     return out;
   }
-  if (!draw && s.game) out.push(el('h3', { textContent: `Red ${s.game.scores[0]} · Blue ${s.game.scores[1]}` }));
-  if (!draw) out.push(...teams());
+  if (!draw && !s.settings.ffa && s.game) out.push(el('h3', { textContent: `Red ${s.game.scores[0]} · Blue ${s.game.scores[1]}` }));
+  if (!draw && !s.settings.ffa) out.push(...teams());
   if (!inGame) return out;
   const entry = (label, fn, action) => {
     const input = field('guess', label, 100);
@@ -100,11 +105,12 @@ function wordView(s) {
   };
   if (s.phase === 'answer') {
     const myTeamPlays = s.myTeam === g.side;
+    if (!draw) out.push(el('p', { textContent: `${s.settings.quick ? `Card ${g.step} of 6 · ` : ''}Worth ${g.points} points` }));
     if (s.options) out.push(el('p', { textContent: 'Pick a word to draw (12 seconds)' }), ...s.options.map(o => btn(o.body, () => act('pick_word', { p_id: o.id }), false, 'primary')));
     out.push(el('p', { textContent: g.mine ? (draw ? 'Your turn to draw!' : 'You give the clues.') : `${g.perf ?? 'Nobody'} is ${draw ? 'drawing' : 'giving clues'}` }));
     if (!draw && s.question.a) out.push(el('p', { className: 'banner', textContent: 'Banned words: ' + s.question.a }));
     const skip = () => act('taboo_act', { p_action: 'skip', p_q: g.card });
-    if (!draw && g.mine) out.push(entry('Type a clue', 'clue', 'Send'), btn('Skip card', skip), btn('Skip my turn', () => act('skip_speaker')));
+    if (!draw && g.mine) out.push(entry('Type a clue', 'clue', 'Send'), !s.settings.quick && btn('Skip card', skip), btn('Skip my turn', () => act('skip_speaker')));
     if (!s.choosing && !s.spectator && !g.mine && !g.got && (draw || myTeamPlays)) out.push(entry('Your guess', 'guess', 'Guess'));
     if (!draw && !s.spectator && !myTeamPlays) out.push(btn('Buzz! They broke a rule', () => act('taboo_act', { p_action: 'buzz', p_q: g.card }), false, 'primary'));
     if (g.got) out.push(el('p', { className: 'tag', textContent: 'You got it!' }));
